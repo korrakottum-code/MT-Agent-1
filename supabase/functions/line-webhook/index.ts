@@ -802,6 +802,26 @@ async function holdNewGroup(lineGroupId: string) {
 
 // คนที่ไม่มีในรายชื่อและไม่เคยพิมพ์ในกลุ่มที่เปิดอยู่ คือคนนอกที่แอดแงวเป็นเพื่อน
 // พนักงานใหม่ที่ยังไม่เคยคุยกับแงวไม่มีแถวใน users แต่มีข้อความในกลุ่มทีม จึงต้องดูจาก messages ด้วย
+// คนนอกที่ทักแชทส่วนตัว: เก็บรหัสไลน์กับชื่อไว้ แล้วบอก ADMIN ว่าใครทักมา
+// 4 ธ.ค. คลัง (CEO) ไม่ได้อยู่ในกลุ่มไหน ทักแงวแล้วโดนปัดตก ด่านนี้ไม่เก็บอะไรไว้เลย
+// ตั้มสั่งผูกบัญชีก็หาบัญชีไลน์ของเขาไม่เจอ ตอนนี้ ADMIN ผูกได้จากชื่อไลน์ด้วย link_user
+async function noteOutsider(lineUserId: string, text: string) {
+  const name = await fetchLineProfile(lineUserId, null);
+  await supabase.from("audit_logs").insert({
+    action: "outsider_dm", tool_name: "gate",
+    input: { line_user_id: lineUserId, line_name: name, text: text.slice(0, 200) },
+    status: "OK",
+  });
+  await notifyAdmins(
+    supabase, pushAsBot, `outsider_${lineUserId}`,
+    `มีคนที่ยังไม่อยู่ในทีมทักแงวในแชทส่วนตัว ชื่อไลน์ "${name ?? "ไม่ทราบชื่อ"}"` +
+      (text ? ` พิมพ์ว่า "${text.slice(0, 80)}"` : "") +
+      ` แงวยังไม่ตอบเรื่องงาน ถ้าเป็นคนในทีม บอกแงวว่า "ผูก <ชื่อที่ลงทะเบียนไว้> กับ ${name ?? "ชื่อไลน์"}"` +
+      ` หรือถ้ายังไม่ได้ลงทะเบียน ให้ลงทะเบียนชื่อก่อนแล้วค่อยผูก`,
+    24 * 3600_000,
+  );
+}
+
 async function isOutsider(lineUserId: string): Promise<boolean> {
   // ชุดซ้อมบอลลูนสร้างผู้ใช้สมมติขึ้นมาใหม่ทุกรอบ ถ้านับเป็นคนนอก ข้อสอบแชทส่วนตัวจะไม่ได้ทดสอบอะไรเลย
   if (lineUserId.startsWith("SIMUSER-")) return false;
@@ -1540,7 +1560,8 @@ const TOOLS = [
     name: "link_user",
     description:
       "ผูกบัญชีที่ลงทะเบียนล่วงหน้าไว้ (pending) เข้ากับบัญชี LINE จริงของคนคนเดียวกัน (เฉพาะ ADMIN) " +
-      "ใช้เมื่อคนที่ ADMIN ลงทะเบียนชื่อไว้ก่อน เข้ามาพิมพ์ในกลุ่มจริงแล้ว งานและข้อมูลจะถูกย้ายมารวมกัน",
+      "ใช้เมื่อคนที่ ADMIN ลงทะเบียนชื่อไว้ก่อน เข้ามาพิมพ์ในกลุ่มจริงแล้ว งานและข้อมูลจะถูกย้ายมารวมกัน " +
+      "หรือเมื่อแงวแจ้งว่ามีคนนอกทักแชทส่วนตัวมา ใส่ชื่อไลน์ของเขาเป็น real_name ได้เลย",
     input_schema: {
       type: "object",
       properties: {
@@ -3936,7 +3957,34 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       const p = await resolveOneUser(input.pending_name);
       if (p.error) return { error: `บัญชีที่ลงทะเบียนไว้: ${p.error}` };
       const rl = await resolveOneUser(input.real_name);
-      if (rl.error) return { error: `บัญชี LINE จริง: ${rl.error}` };
+      if (rl.error) {
+        // ยังไม่อยู่ในรายชื่อ อาจเป็นคนที่ทักแชทส่วนตัวแล้วโดนด่านคนนอกปัดไว้ (noteOutsider) หาจากชื่อไลน์
+        // บัญชีที่ลงทะเบียนไว้ยังไม่มีงานของบัญชีจริงให้ย้าย จึงใส่รหัสไลน์ให้แถวเดิมได้เลย
+        const pend = p.user;
+        if (!String(pend.line_user_id).startsWith("pending:")) return { error: `บัญชี LINE จริง: ${rl.error}` };
+        const { data: seen } = await supabase.from("audit_logs").select("input, created_at")
+          .eq("action", "outsider_dm").order("created_at", { ascending: false }).limit(200);
+        const want = String(input.real_name).trim().toLowerCase();
+        const ids = new Map<string, string>();
+        for (const r of seen ?? []) {
+          const nm = String(r.input?.line_name ?? "").trim();
+          if (nm && nm.toLowerCase() === want && !ids.has(r.input.line_user_id)) ids.set(r.input.line_user_id, nm);
+        }
+        if (ids.size === 0) {
+          return { error: `บัญชี LINE จริง: ${rl.error} และยังไม่มีใครชื่อไลน์ "${input.real_name}" ทักแงวมา ให้เขาทักแงวในแชทส่วนตัวก่อนหนึ่งครั้ง` };
+        }
+        if (ids.size > 1) return { error: `มีหลายบัญชีชื่อไลน์ "${input.real_name}" ทักมา ผูกเองไม่ได้ ให้ถามคนนั้นในแชทก่อน` };
+        const [lineId] = [...ids.keys()];
+        const { data: taken } = await supabase.from("users").select("display_name").eq("line_user_id", lineId).maybeSingle();
+        if (taken) return { error: `บัญชีไลน์นี้ผูกกับ "${taken.display_name}" อยู่แล้ว` };
+        const { error } = await supabase.from("users")
+          .update({ line_user_id: lineId, updated_at: new Date().toISOString() }).eq("id", pend.id);
+        if (error) return { error: error.message };
+        return {
+          linked: { from: pend.display_name, into: `บัญชีไลน์ ${[...ids.values()][0]}` },
+          note: `ผูกแล้ว ${pend.display_name} ทักแงวในแชทส่วนตัวได้ทันที สิทธิ์ ${pend.role}`,
+        };
+      }
       const pending = p.user, real = rl.user;
       if (pending.id === real.id) return { error: "เป็นบัญชีเดียวกันอยู่แล้ว" };
       if (!String(pending.line_user_id).startsWith("pending:")) {
@@ -5211,6 +5259,7 @@ async function handleEvent(event: any, sim?: Sim) {
     }
     if (g.is_active === false) return;
   } else if (event.source?.userId && await isOutsider(event.source.userId)) {
+    await noteOutsider(event.source.userId, event.type === "message" ? String(event.message?.text ?? "") : "");
     await lineSend("/v2/bot/message/reply", {
       replyToken: event.replyToken,
       messages: [{ type: "text", text: "แงวใช้ได้เฉพาะทีมงาน Class ค่ะ ถ้าเป็นทีมงาน พิมพ์ในกลุ่มทีมก่อนหนึ่งครั้งแล้วค่อยทักมาใหม่นะคะ" }],
