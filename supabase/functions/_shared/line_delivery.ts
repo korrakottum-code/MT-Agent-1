@@ -99,7 +99,13 @@ export async function notifyAdmins(
   let anyOk = false;
   for (const to of admins) {
     const r = await push(to, body);
-    if (r.ok) anyOk = true;
+    if (!r.ok) continue;
+    anyOk = true;
+    // เก็บลงประวัติแชทด้วย 4 ธ.ค. แงวแจ้งว่ามีกลุ่มใหม่ ตั้มตอบ "เปิดใช้งานได้"
+    // แต่แงวไม่เห็นข้อความแจ้งของตัวเอง เลยไปตอบเรื่องผูกบัญชีที่คุยค้างไว้แทน และกลุ่มไม่ถูกเปิด
+    await sb.from("messages").insert({
+      line_user_id: "bot", line_group_id: to, message_text: body, message_type: "bot",
+    });
   }
   if (anyOk) return "sent";
   await queueAdminAlert(sb, text);
