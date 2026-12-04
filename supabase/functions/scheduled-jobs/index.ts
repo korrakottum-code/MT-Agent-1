@@ -14,6 +14,7 @@ import {
   watchLineQuota,
 } from "../_shared/line_delivery.ts";
 import { OPEN_TASK_STATUSES, workReportDate } from "../_shared/work.ts";
+import { lineTextMessage, loadPeople } from "../_shared/line_mention.ts";
 
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -84,14 +85,23 @@ type PushResult = { ok: true } | { ok: false; status: number; detail: string; qu
 // คืนผลจริงเสมอ เดิมพังแล้วแค่พิมพ์ลง log ผู้เรียกทุกคนเลยนับว่าส่งสำเร็จ
 // ตัวเตือนจึงถูกเลื่อนไปรอบถัดไปเงียบ ๆ ทั้งที่ไม่มีใครเห็นข้อความเลย
 async function pushToGroup(to: string, text: string): Promise<PushResult> {
-  const res = await fetch("https://api.line.me/v2/bot/message/push", {
+  const send = (message: any) => fetch("https://api.line.me/v2/bot/message/push", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${CHANNEL_ACCESS_TOKEN}`,
     },
-    body: JSON.stringify({ to, messages: [{ type: "text", text: text.slice(0, 4900) }] }),
+    body: JSON.stringify({ to, messages: [message] }),
   });
+  // @ชื่อ ในตัวเตือนกลายเป็นแท็กจริงในกลุ่ม LINE ไม่รับ (คนนั้นไม่อยู่ในกลุ่ม) ก็ส่งเป็นตัวหนังสือแทน
+  // ยกเว้นโควตาหมด ส่งซ้ำก็ไม่ผ่าน
+  const plain = { type: "text", text: text.slice(0, 4900) };
+  const tagged = lineTextMessage(plain.text, to, await loadPeople(supabase));
+  let res = await send(tagged);
+  if (!res.ok && tagged.type === "textV2" && res.status !== 429) {
+    console.error("LINE push with mentions failed, sending plain:", res.status, await res.text());
+    res = await send(plain);
+  }
   if (res.ok) {
     await clearPushBlocked(supabase);
     return { ok: true };
@@ -277,6 +287,7 @@ async function morningReminder() {
 // จันทร์จึงย้อนไปศุกร์ รายงานเก่ากว่านั้นอาจเสร็จไปแล้วโดยไม่มีใครรายงาน
 // พักการอ่าน To do list ไว้ 10 พ.ย. 2569 เจ้าของอยากให้เก็บแค่งานที่สั่งในไลน์ เปิดคืนได้ที่ค่านี้
 const WORK_REPORTS_ON = false;
+const AUTO_SUMMARIES_ON = false;
 
 async function pendingFromLatestReport(now: Date): Promise<Map<string, string[]>> {
   if (!WORK_REPORTS_ON) return new Map();
@@ -1210,9 +1221,12 @@ Deno.serve(async (req: Request) => {
 
   const { job } = await req.json().catch(() => ({ job: null }));
   try {
-    if (job === "daily_summary") await dailySummary();
+    // 4 ธ.ค. ตั้ม: "สรุปประจำวันไม่มีคนอ่านหรอก ทำเฉพาะที่คนสั่งก็พอ แอบอ่านเงียบ ๆ พอ"
+    // ปิดสรุปแชทตอนเย็นกับสรุปรายสัปดาห์ที่แงวโพสต์เองโดยไม่มีใครสั่ง ตัวเตือนที่คนตั้งไว้ยังส่งตามปกติ
+    if (job === "daily_summary" || job === "weekly_summary") {
+      if (AUTO_SUMMARIES_ON) await (job === "daily_summary" ? dailySummary() : weeklySummary());
+    }
     else if (job === "morning_reminder") await morningReminder();
-    else if (job === "weekly_summary") await weeklySummary();
     else if (job === "due_reminders") {
       await dueReminders();
       // เฝ้าโควตาไปด้วย ข้างในจำกัดเองให้ดูชั่วโมงละครั้ง ไม่ต้องเพิ่ม cron

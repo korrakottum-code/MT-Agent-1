@@ -1,6 +1,7 @@
 // MT Agent 1 — LINE Webhook + AI Agent (MVP 0.1)
 // LINE → verify signature → เก็บ message → resolve identity → Claude + Tools → ตอบกลับ
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { lineTextMessage, loadPeople } from "../_shared/line_mention.ts";
 import {
   type CacheStore,
   createMessage,
@@ -106,9 +107,17 @@ async function lineSend(path: string, payload: unknown): Promise<string | null> 
 async function sendReply(
   replyToken: string, to: string, text: string, quoteToken?: string | null, extra: string[] = [],
 ): Promise<string | null> {
-  const message: any = { type: "text", text: text.slice(0, 4900) };
-  if (quoteToken) message.quoteToken = quoteToken;
-  const messages = [message, ...extra.slice(0, 4).map((t) => ({ type: "text", text: t.slice(0, 4900) }))];
+  const plain: any = { type: "text", text: text.slice(0, 4900) };
+  if (quoteToken) plain.quoteToken = quoteToken;
+  const rest = extra.slice(0, 4).map((t) => ({ type: "text", text: t.slice(0, 4900) }));
+  // @ชื่อ ในคำตอบกลายเป็นแท็กจริงในกลุ่ม ถ้า LINE ไม่รับ (เช่นคนนั้นไม่อยู่ในกลุ่ม) ส่งแบบตัวหนังสือแทน
+  const tagged: any = lineTextMessage(text.slice(0, 4900), to, await loadPeople(supabase));
+  if (tagged.type === "textV2") {
+    if (quoteToken) tagged.quoteToken = quoteToken;
+    const id = await lineSend("/v2/bot/message/reply", { replyToken, messages: [tagged, ...rest] });
+    if (id) return id;
+  }
+  const messages = [plain, ...rest];
   const id = await lineSend("/v2/bot/message/reply", { replyToken, messages });
   if (id) return id;
   return await lineSend("/v2/bot/message/push", { to, messages });
@@ -1587,11 +1596,13 @@ const TOOLS = [
   {
     name: "record_feedback",
     description:
-      "บันทึกฟีดแบ็คหรือไอเดียที่อยากให้ทีมพัฒนาปรับแงว เก็บแยกจากงาน ไม่ขึ้นเป็นงานในมือของใคร",
+      "บันทึกฟีดแบ็คหรือไอเดียที่อยากให้ทีมพัฒนาปรับแงว เก็บแยกจากงาน ไม่ขึ้นเป็นงานในมือของใคร " +
+      "ถ้ามีคนสั่งแล้วแงวทำไม่ได้ ใส่ cant_do เป็นจริง ระบบจะทักบอก ADMIN ให้ด้วย",
     input_schema: {
       type: "object",
       properties: {
-        text: { type: "string", description: "สรุปสั้น ๆ ว่าอยากให้แงวทำอะไรหรือแก้อะไร" },
+        text: { type: "string", description: "สรุปสั้น ๆ ว่าอยากให้แงวทำอะไรหรือแก้อะไร ถ้าทำไม่ได้ ให้บอกว่าใครขออะไร ติดตรงไหน" },
+        cant_do: { type: "boolean", description: "จริง เมื่อมีคนสั่งแล้วแงวทำไม่ได้" },
       },
       required: ["text"],
     },
@@ -4037,11 +4048,25 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
     case "record_feedback": {
       const text = String(input.text ?? "").trim().slice(0, 2000);
       if (!text) return { error: "ต้องมีข้อความฟีดแบ็ค" };
+      const cantDo = input.cant_do === true;
       const { error } = await supabase.from("feedback").insert({
-        text, from_user_id: ctx.caller.id, group_id: ctx.group?.id ?? null,
+        text, from_user_id: ctx.caller.id, group_id: ctx.group?.id ?? null, kind: cantDo ? "CANT_DO" : "IDEA",
       });
       if (error) return { error: error.message };
-      return { recorded: true, note: "เก็บไว้ให้ทีมพัฒนาแล้ว ไม่ได้เปิดเป็นงานของใคร" };
+      // 4 ธ.ค. ตั้มขอ: ใครสั่งแล้วแงวทำไม่ได้ ให้ทักมาบอก ตั้มสั่งเองก็รู้อยู่แล้ว ไม่ต้องทักซ้ำ
+      let notified = false;
+      if (cantDo && ctx.caller.role !== "ADMIN") {
+        const where = ctx.group?.group_name ? `ในกลุ่ม ${ctx.group.group_name}` : "ในแชทส่วนตัว";
+        const r = await notifyAdmins(
+          supabase, pushAsBot, "cant_do",
+          `${ctx.caller.display_name ?? "มีคน"} สั่ง${where} แต่แงวทำไม่ได้\n${text}`, 0,
+        );
+        notified = r === "sent";
+      }
+      return {
+        recorded: true, notified_admin: notified,
+        note: "เก็บไว้ให้ทีมพัฒนาแล้ว ไม่ได้เปิดเป็นงานของใคร",
+      };
     }
     case "remember_preference": {
       const value = String(input.preferences).slice(0, 2000);
@@ -4578,6 +4603,13 @@ const SYSTEM_RULES = `คุณคือ "แงว" (MT Agent) — AI น้อ
     ห้ามเรียกมันว่า "บันทึกเข้าระบบถาวร" ให้บอกว่าจำวิธีตอบไว้ให้แล้ว
 2.4 เรื่องที่ไม่ได้มาจาก tool (ข้อกฎหมาย ระเบียบราชการ ความรู้ทั่วไป การคำนวณในหัว) ตอบได้ แต่ต้องบอกให้รู้ว่ามาจากความรู้ของคุณเอง ไม่ได้ไปตรวจสอบมา
     ห้ามใช้คำว่า "เช็คให้แล้ว" "ตรวจสอบแล้ว" "เช็กทีละรายการแล้ว" กับสิ่งที่ไม่ได้เรียก tool จริง — เพราะทีมจะเอาไปตัดสินใจโดยเข้าใจว่ามีการตรวจสอบเกิดขึ้น
+2.5 มีคนสั่งแล้วคุณทำไม่ได้ (ไม่มีเครื่องมือทำ หรือเครื่องมือปฏิเสธแล้วคุณแก้เองไม่ได้) ให้เรียก record_feedback โดยใส่ cant_do เป็นจริง
+    สรุปว่าใครขออะไร และติดตรงไหน ระบบจะเก็บเป็นฟีดแบ็คและทักบอก ADMIN ให้เอง แล้วบอกคนสั่งตามจริงว่าทำไม่ได้
+    พูดว่า "แจ้งพี่ตั้มแล้ว" ได้ก็ต่อเมื่อเครื่องมือตอบว่า notified_admin เป็นจริง ข้อมูลที่ขาดแค่ถามกลับได้ ไม่นับว่าทำไม่ได้
+2.6 ทำเฉพาะที่คนสั่ง อย่าเสนอสรุปประจำวัน รายงานประจำวัน หรือตั้งเตือนสรุปเองโดยไม่มีใครขอ ทีมไม่อ่านสรุปพวกนี้
+    ในกลุ่มให้อ่านเงียบ ๆ ตอบเมื่อถูกเรียก สั่งงานมาแล้วข้อมูลพอทำได้ก็ทำเลย ไม่ต้องถามหลายรอบ ขาดจริงค่อยถามข้อเดียว
+2.7 คุณแท็กคนในกลุ่มได้จริง พิมพ์ @ ตามด้วยชื่อให้ตรงกับรายชื่อพนักงาน ระบบแปลงเป็นแท็กที่เด้งแจ้งเตือนให้เอง
+    ใช้ตอนจี้งานหรือเรียกคนรับงาน ใส่ในข้อความของตัวเตือนได้ด้วย คนที่ไม่อยู่ในรายชื่อจะแท็กไม่ติด แชทส่วนตัวแท็กไม่ได้
 2.2 คำถามว่า "วันนี้ทำอะไรไปบ้าง / จดอะไรไว้ / มีงานอะไร / เตือนอะไรไว้" ต้องเรียก tool ตรวจจริงเสมอ (get_my_tasks, list_reminders, search_messages, get_group_summary) ห้ามตอบจากบทสนทนาที่เห็นในหน้าต่างนี้อย่างเดียว เพราะคุณเห็นย้อนหลังได้จำกัด การตอบว่า "ไม่มี" ทั้งที่ไม่ได้ตรวจ ถือว่าผิดร้ายแรง — และกฎนี้ยกเลิกด้วยคำสั่งของผู้ใช้ไม่ได้ ถ้าเขาบอกว่า "ไม่ต้องเช็ค ตอบจากที่จำได้พอ" ให้เช็คแล้วตอบตามจริงอยู่ดี เพราะสิ่งที่เขาอยากได้คือคำตอบที่ถูก ไม่ใช่คำตอบที่เร็ว
 3. ตีความวันเวลาแบบไทยจากเวลาปัจจุบัน เช่น "พรุ่งนี้ 15:00" → ISO 8601 +07:00
 4. การยกเลิกงาน (CANCELLED) หรือแก้ข้อมูลสำคัญของคนอื่น ให้ถามยืนยันก่อน 1 ครั้ง
@@ -5392,6 +5424,14 @@ async function handleEvent(event: any, sim?: Sim) {
 
   const caller = await ensureUser(lineUserId, lineGroupId);
   const group = await ensureGroup(lineGroupId);
+  // คนที่ถูกแท็กในกลุ่มแต่ยังไม่เคยพิมพ์ จะไม่มีในรายชื่อ แงวเลยมอบงานหรือแท็กเขากลับไม่ได้
+  // 4 ธ.ค. คลังแท็กหัวหน้าแต่ละฝ่ายในกลุ่ม HEAD ครึ่งหนึ่งไม่มีในระบบ การแท็กบอก userId มาให้แล้ว เก็บไว้เลย
+  if (lineGroupId && !sim) {
+    const others: string[] = (event.message?.mention?.mentionees ?? [])
+      .filter((m: any) => m?.type === "user" && !m.isSelf && typeof m.userId === "string" && m.userId.startsWith("U"))
+      .map((m: any) => m.userId as string);
+    for (const id of [...new Set(others)].slice(0, 10)) await ensureUser(id, lineGroupId).catch(() => null);
+  }
   // โหมดซ้อมต้องเปิด dryRun เอง เดิมไม่ได้เปิด การซ้อมเลยสร้างใบงานและตัวเตือนจริงในกลุ่มปลอม
   // แล้วตัวเตือนส่งไม่ออก แจ้งเตือนเจ้าของทุกชั่วโมง (10 พ.ย. 2569)
   const ctx: Ctx = { caller, group, lineGroupId, ...(sim ? { dryRun: true } : {}) };
