@@ -260,15 +260,17 @@ async function morningReminder() {
     const overdue = tasks.filter((t: any) => new Date(t.due_at) < now);
     const dueSoon = tasks.filter((t: any) => new Date(t.due_at) >= now);
 
+    // 5 ธ.ค. ตั้มสั่งให้แท็กถามเจ้าของงานที่เลยกำหนดในกลุ่มที่มอบหมาย @ชื่อ จะกลายเป็นแท็กจริงตอนส่ง (pushToGroup)
+    const who = (t: any) => t.owner?.display_name ? `@${t.owner.display_name}` : "ไม่มีเจ้าของ";
     let text = "🌅 เช้านี้มีงานต้องติดตาม\n";
     if (overdue.length > 0) {
       text += "\n🔴 เลยกำหนดแล้ว:\n" + overdue
-        .map((t: any, i: number) => `${i + 1}. ${t.title} — ${t.owner?.display_name ?? "ไม่มีเจ้าของ"} (ครบกำหนด ${thaiDate(new Date(t.due_at))})`)
+        .map((t: any, i: number) => `${i + 1}. ${t.title} — ${who(t)} (ครบกำหนด ${thaiDate(new Date(t.due_at))})`)
         .join("\n") + "\n";
     }
     if (dueSoon.length > 0) {
       text += "\n🟡 ครบกำหนดภายใน 24 ชม.:\n" + dueSoon
-        .map((t: any, i: number) => `${i + 1}. ${t.title} — ${t.owner?.display_name ?? "ไม่มีเจ้าของ"} (ส่ง ${thaiDate(new Date(t.due_at))})`)
+        .map((t: any, i: number) => `${i + 1}. ${t.title} — ${who(t)} (ส่ง ${thaiDate(new Date(t.due_at))})`)
         .join("\n");
     }
 
