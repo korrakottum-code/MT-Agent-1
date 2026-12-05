@@ -1132,8 +1132,9 @@ async function dueReminders() {
     } else {
       body = String(r.message);
     }
+    // 5 ธ.ค. ตัวเตือนตอนเช้าของตั้มขึ้นต้นว่า "⏰ ⏰ ⏰ ⏰" โมเดลเห็นรอบก่อน ๆ ในประวัติแชทแล้วเลียนแบบ ⏰ มาเอง
     const late = now - new Date(r.remind_at).getTime() > LATE_NOTE_MS;
-    const text = (late ? `(ตัวเตือนนี้ควรส่งตั้งแต่ ${thaiShort(r.remind_at)} แต่ตอนนั้นส่งไม่ออก)\n` : "") + `⏰ ${body}`;
+    const text = (late ? `(ตัวเตือนนี้ควรส่งตั้งแต่ ${thaiShort(r.remind_at)} แต่ตอนนั้นส่งไม่ออก)\n` : "") + `⏰ ${body.replace(/^(\s*⏰\s*)+/u, "")}`;
 
     const res = await pushToGroup(r.chat_id, text);
     if (!res.ok) {

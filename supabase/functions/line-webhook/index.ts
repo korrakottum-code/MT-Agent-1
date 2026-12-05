@@ -5360,6 +5360,15 @@ async function handleEvent(event: any, sim?: Sim) {
   const named = speakable && isNameMention(said);
   // รูปและไฟล์ในกลุ่มแค่เก็บไว้ก่อน รอให้คนแท็กถามถึง จะได้ไม่รบกวนทุกครั้งที่มีคนแชร์ไฟล์
   // เสียงก็เหมือนกัน ถอดเก็บไว้เงียบ ๆ แล้วตอบเฉพาะตอนที่คนพูดเรียกชื่อบอทจริง ๆ
+  // คนที่ถูกแท็กในกลุ่มแต่ยังไม่เคยพิมพ์ จะไม่มีในรายชื่อ แงวเลยมอบงานหรือแท็กเขากลับไม่ได้
+  // 4 ธ.ค. คลังแท็กหัวหน้าแต่ละฝ่ายในกลุ่ม HEAD ครึ่งหนึ่งไม่มีในระบบ การแท็กบอก userId มาให้แล้ว เก็บไว้เลย
+  // ต้องทำก่อนจุดที่ข้อความไม่ได้เรียกแงวแล้วจบไป 5 ธ.ค. คลังแท็กสามคนโดยไม่เรียกแงว เลยไม่ได้เก็บใครเลย
+  if (lineGroupId && !sim) {
+    const others: string[] = (event.message?.mention?.mentionees ?? [])
+      .filter((m: any) => m?.type === "user" && !m.isSelf && typeof m.userId === "string" && m.userId.startsWith("U"))
+      .map((m: any) => m.userId as string);
+    for (const id of [...new Set(others)].slice(0, 10)) await ensureUser(id, lineGroupId).catch(() => null);
+  }
   if (lineGroupId && !speakable) return;
 
   // ถามต่อจากคำตอบของบอทโดยไม่แท็กซ้ำเป็นเรื่องปกติของการคุยกัน — ถ้าบอทเป็นคนพูดล่าสุด
@@ -5424,14 +5433,6 @@ async function handleEvent(event: any, sim?: Sim) {
 
   const caller = await ensureUser(lineUserId, lineGroupId);
   const group = await ensureGroup(lineGroupId);
-  // คนที่ถูกแท็กในกลุ่มแต่ยังไม่เคยพิมพ์ จะไม่มีในรายชื่อ แงวเลยมอบงานหรือแท็กเขากลับไม่ได้
-  // 4 ธ.ค. คลังแท็กหัวหน้าแต่ละฝ่ายในกลุ่ม HEAD ครึ่งหนึ่งไม่มีในระบบ การแท็กบอก userId มาให้แล้ว เก็บไว้เลย
-  if (lineGroupId && !sim) {
-    const others: string[] = (event.message?.mention?.mentionees ?? [])
-      .filter((m: any) => m?.type === "user" && !m.isSelf && typeof m.userId === "string" && m.userId.startsWith("U"))
-      .map((m: any) => m.userId as string);
-    for (const id of [...new Set(others)].slice(0, 10)) await ensureUser(id, lineGroupId).catch(() => null);
-  }
   // โหมดซ้อมต้องเปิด dryRun เอง เดิมไม่ได้เปิด การซ้อมเลยสร้างใบงานและตัวเตือนจริงในกลุ่มปลอม
   // แล้วตัวเตือนส่งไม่ออก แจ้งเตือนเจ้าของทุกชั่วโมง (10 พ.ย. 2569)
   const ctx: Ctx = { caller, group, lineGroupId, ...(sim ? { dryRun: true } : {}) };
