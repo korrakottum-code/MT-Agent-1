@@ -29,6 +29,7 @@ import {
 import { formatSalesThai, isIsoDate, salesQuery, shiftMonths, type SalesFile } from "../_shared/clinic_sales.ts";
 import { formatQueueThai, pickBranch, queueResult, type QueueStats } from "../_shared/clinic_queue.ts";
 import { adsResult, formatAdsThai, type SpendResponse } from "../_shared/clinic_ads.ts";
+import { adsBranchResult, type BranchMetricsResponse, formatAdsBranchThai, SORTS as ADS_BRANCH_SORTS } from "../_shared/clinic_ads_branch.ts";
 import { formatTTThai, ttResult, type TTStats } from "../_shared/clinic_tt.ts";
 
 const CHANNEL_SECRET = Deno.env.get("LINE_CHANNEL_SECRET") ?? "";
@@ -1946,7 +1947,7 @@ const TOOLS = [
     name: "clinic_meta_ads",
     description:
       "งบโฆษณา Meta (Facebook/IG) ของ Class Clinic รวมทุกบัญชี ใช้เมื่อถามว่าใช้งบแอดไปเท่าไหร่ หรือเทียบงบกับเดือนก่อน " +
-      "มีเฉพาะงบรวมทั้งเครือ ไม่มีแยกสาขา ไม่มีจำนวนคนทักหรือคิวจากแอด ถ้าถูกถามให้บอกตรง ๆ ว่ายังไม่มี ห้ามคำนวณหรือเดาเอง " +
+      "มีเฉพาะงบรวมทั้งเครือ ถ้าถามแยกสาขาหรือจำนวนคนทักจากแอด ใช้ clinic_ads_by_branch ไม่มีจำนวนคิวหรือการจองจากแอด ห้ามคำนวณหรือเดาเอง " +
       "ดูได้เฉพาะ ADMIN และ EXECUTIVE ถ้าถามในกลุ่ม เครื่องมือส่งตัวเลขเข้าแชทส่วนตัวเอง คุณแค่บอกว่าส่งแล้ว ห้ามพูดตัวเลขในกลุ่ม",
     input_schema: {
       type: "object",
@@ -1954,6 +1955,31 @@ const TOOLS = [
         date_from: { type: "string", description: "วันเริ่ม YYYY-MM-DD แบบ ค.ศ." },
         date_to: { type: "string", description: "วันสุดท้าย YYYY-MM-DD รวมวันนั้นด้วย" },
         compare: { type: "string", enum: ["previous_month", "previous_year", "none"] },
+      },
+      required: ["date_from", "date_to"],
+    },
+  },
+  {
+    name: "clinic_ads_by_branch",
+    description:
+      "ผลแอด Meta ของ Class Clinic แยกรายสาขา: งบ จำนวนคนทักจากแอด ค่าแอดต่อคนทัก และสัดส่วนคนที่คุยจริงครบ 3 ข้อความ " +
+      "ใช้เมื่อถามว่าสาขาไหนใช้งบแอดเท่าไหร่ สาขาไหนได้คนทักเยอะ/น้อย ค่าแอดต่อคนทักแพง หรือคนทักลดลงเทียบเดือนก่อน " +
+      "นับเฉพาะแอดที่ชื่อบอกสาขา งบทั้งเครือต้องใช้ clinic_meta_ads ห้ามเอาผลรวมสาขามาบอกเป็นงบทั้งเครือ " +
+      "คนทักไม่ใช่จำนวนจองหรือซื้อ ห้ามพูดว่าแอดพาคนมาจองกี่คน ไม่มีผลรายแอดรายตัว ถ้าถูกถามให้บอกว่ายังไม่มี " +
+      "เครื่องมือคิดเลขให้เสร็จ ห้ามคำนวณเอง " +
+      "ดูได้เฉพาะ ADMIN และ EXECUTIVE ถ้าถามในกลุ่ม เครื่องมือส่งตัวเลขเข้าแชทส่วนตัวเอง คุณแค่บอกว่าส่งแล้ว ห้ามพูดตัวเลขในกลุ่ม",
+    input_schema: {
+      type: "object",
+      properties: {
+        date_from: { type: "string", description: "วันเริ่ม YYYY-MM-DD แบบ ค.ศ." },
+        date_to: { type: "string", description: "วันสุดท้าย YYYY-MM-DD รวมวันนั้นด้วย" },
+        compare: { type: "string", enum: ["previous_month", "previous_year", "none"] },
+        branch: { type: "string", description: "เฉพาะสาขาเดียว ไม่ใส่ = ทุกสาขา" },
+        sort_by: {
+          type: "string", enum: [...ADS_BRANCH_SORTS],
+          description: "spend งบมากสุด · inbox คนทักมากสุด · cost_per_inbox แพงสุดต่อคนทัก · talked_pct คุยจริงมากสุด · inbox_change คนทักลดมากสุด (ต้องมี compare)",
+        },
+        limit: { type: "number", description: "จำนวนสาขาที่ต้องการ ไม่ใส่ = ทุกสาขา" },
       },
       required: ["date_from", "date_to"],
     },
@@ -2295,6 +2321,7 @@ async function getJsonWithKey(url: string, keyName: string): Promise<any> {
 
 const QLASS_STATS_URL = "https://hjuvtsjjtucdirlkdgwa.supabase.co/functions/v1/external-queue-stats";
 const ADS_SPEND_URL = "https://korrakot-db.vercel.app/api/external/ads-spend";
+const ADS_BRANCH_URL = "https://korrakot-db.vercel.app/api/external/branch-metrics";
 const TT_STATS_URL = "https://aupfhfwixmbzitovqbkg.supabase.co/functions/v1/tt-coupon-stats";
 
 // ถูกถามในกลุ่ม: ส่งข้อความที่คิดเสร็จแล้วเข้าแชทส่วนตัวของคนถาม แล้วคืนให้โมเดลแค่ว่าส่งแล้ว
@@ -3555,6 +3582,25 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       const r = adsResult(cur, prev);
       if (rg.clipped) r.note += ` · ช่วงที่ขอเลยวันนี้ จึงนับถึง ${rg.cur!.to} (เมื่อวาน) และช่วงเทียบยาวเท่ากัน`;
       if (ctx.lineGroupId) return await sendNumbersPrivately(ctx, formatAdsThai(r));
+      return r;
+    }
+
+    case "clinic_ads_by_branch": {
+      if (!canSeeClinicNumbers(ctx.caller.role)) return { error: CLINIC_NUMBERS_DENIED };
+      const rg = clinicRanges(input, { endBeforeToday: true });
+      if (rg.error) return { error: rg.error };
+      const get = (r: { from: string; to: string }) =>
+        getJsonWithKey(`${ADS_BRANCH_URL}?since=${r.from}&until=${r.to}`, "KORRAKOT_ADS_API_KEY") as Promise<BranchMetricsResponse>;
+      let cur: BranchMetricsResponse, prev: BranchMetricsResponse | null = null;
+      try {
+        [cur, prev] = await Promise.all([get(rg.cur!), rg.prev ? get(rg.prev) : Promise.resolve(null)]);
+      } catch (e) {
+        return { error: `ดึงผลแอดรายสาขาจาก Korrakot-DB ไม่ได้: ${(e as Error).message} บอกผู้ถามตรง ๆ ห้ามเดาตัวเลข` };
+      }
+      const r = adsBranchResult(cur, prev, { branch: input.branch, sortBy: input.sort_by, limit: input.limit });
+      if ("error" in r) return r;
+      if (rg.clipped) r.note += ` · ช่วงที่ขอเลยวันนี้ จึงนับถึง ${rg.cur!.to} (เมื่อวาน)`;
+      if (ctx.lineGroupId) return await sendNumbersPrivately(ctx, formatAdsBranchThai(r));
       return r;
     }
 
