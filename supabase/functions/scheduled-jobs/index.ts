@@ -290,6 +290,9 @@ async function morningReminder() {
 // พักการอ่าน To do list ไว้ 10 พ.ย. 2569 เจ้าของอยากให้เก็บแค่งานที่สั่งในไลน์ เปิดคืนได้ที่ค่านี้
 const WORK_REPORTS_ON = false;
 const AUTO_SUMMARIES_ON = false;
+// 6 ธ.ค. ตั้ม: ประกาศงานค้างตอน 09:00 "ไม่ต้องทำถ้าไม่ได้สั่ง ถ้าสั่งค่อยทำ"
+// ปิดทั้งประกาศในกลุ่มและการทักเจ้าของงานส่วนตัว ใครอยากให้ตามงานให้สั่งแงวตั้งตัวเตือนเอง (create_reminder)
+const AUTO_MORNING_ON = false;
 
 async function pendingFromLatestReport(now: Date): Promise<Map<string, string[]>> {
   if (!WORK_REPORTS_ON) return new Map();
@@ -1229,7 +1232,9 @@ Deno.serve(async (req: Request) => {
     if (job === "daily_summary" || job === "weekly_summary") {
       if (AUTO_SUMMARIES_ON) await (job === "daily_summary" ? dailySummary() : weeklySummary());
     }
-    else if (job === "morning_reminder") await morningReminder();
+    else if (job === "morning_reminder") {
+      if (AUTO_MORNING_ON) await morningReminder();
+    }
     else if (job === "due_reminders") {
       await dueReminders();
       // เฝ้าโควตาไปด้วย ข้างในจำกัดเองให้ดูชั่วโมงละครั้ง ไม่ต้องเพิ่ม cron
