@@ -30,6 +30,7 @@ import { formatSalesThai, isIsoDate, salesQuery, shiftMonths, type SalesFile } f
 import { formatQueueThai, pickBranch, queueResult, type QueueStats } from "../_shared/clinic_queue.ts";
 import { adsResult, formatAdsThai, type SpendResponse } from "../_shared/clinic_ads.ts";
 import { AD_SORTS, adsAdResult, type AdMetricsResponse, formatAdsAdThai } from "../_shared/clinic_ads_ad.ts";
+import { formatRoomThai, mergeRoomStats, roomResult, type RoomStatsResponse, splitRange } from "../_shared/clinic_rooms.ts";
 import { adsBranchResult, type BranchMetricsResponse, formatAdsBranchThai, SORTS as ADS_BRANCH_SORTS } from "../_shared/clinic_ads_branch.ts";
 import { formatTTThai, ttResult, type TTStats } from "../_shared/clinic_tt.ts";
 
@@ -1977,6 +1978,30 @@ const TOOLS = [
     },
   },
   {
+    name: "clinic_room_usage",
+    description:
+      "การใช้ห้องของแต่ละสาขาแยกห้องแพทย์ ห้องทรีตเมนต์/เครื่อง ห้องพยาบาล จากระบบคิว Qlass (กติกาเดียวกับหน้าคิวว่าง) " +
+      "ใช้เมื่อถามว่าห้องไหนแน่น ห้องไหนว่าง สาขาไหนห้องแพทย์รับไม่ทัน ควรยุบหรือเปลี่ยนห้องทรีตเมนต์เป็นห้องแพทย์สาขาไหนก่อน " +
+      "มีตัวเลขเสาร์อาทิตย์แยกด้วย (weekend=true เรียงจากเสาร์อาทิตย์) ช่วงวันที่ไม่เกิน 31 วัน " +
+      "ตัวเลขคือการใช้เวลาเตียง ไม่ใช่รายได้หรือกำไร ถ้าจะแนะนำการตัดสินใจให้บอกข้อจำกัดนี้ด้วย ห้ามคำนวณหรือเดาเอง " +
+      "ดูได้เฉพาะ ADMIN และ EXECUTIVE ถ้าถามในกลุ่ม เครื่องมือส่งตัวเลขเข้าแชทส่วนตัวเอง คุณแค่บอกว่าส่งแล้ว ห้ามพูดตัวเลขในกลุ่ม",
+    input_schema: {
+      type: "object",
+      properties: {
+        date_from: { type: "string", description: "วันเริ่ม YYYY-MM-DD แบบ ค.ศ. ถ้าไม่ระบุช่วงให้ใช้ 28 วันล่าสุดถึงเมื่อวาน" },
+        date_to: { type: "string", description: "วันสุดท้าย YYYY-MM-DD รวมวันนั้นด้วย" },
+        branch: { type: "string", description: "เฉพาะสาขาเดียว ไม่ใส่ = ทุกสาขา" },
+        sort_by: {
+          type: "string", enum: ["gap", "doctor_use", "treatment_use"],
+          description: "gap (ค่าเริ่มต้น) = ห้องแพทย์แน่นกว่าห้องทรีตเมนต์มากสุดก่อน / doctor_use / treatment_use",
+        },
+        weekend: { type: "boolean", description: "true = เรียงจากตัวเลขเสาร์อาทิตย์" },
+        limit: { type: "number", description: "จำนวนสาขาที่แสดง ค่าเริ่มต้น 10" },
+      },
+      required: ["date_from", "date_to"],
+    },
+  },
+  {
     name: "clinic_meta_ads",
     description:
       "งบโฆษณา Meta (Facebook/IG) ของ Class Clinic รวมทุกบัญชี ใช้เมื่อถามว่าใช้งบแอดไปเท่าไหร่ หรือเทียบงบกับเดือนก่อน " +
@@ -2405,6 +2430,7 @@ async function getJsonWithKey(url: string, keyName: string): Promise<any> {
 }
 
 const QLASS_STATS_URL = "https://hjuvtsjjtucdirlkdgwa.supabase.co/functions/v1/external-queue-stats";
+const QLASS_ROOM_URL = "https://hjuvtsjjtucdirlkdgwa.supabase.co/functions/v1/external-room-stats";
 const ADS_SPEND_URL = "https://korrakot-db.vercel.app/api/external/ads-spend";
 const ADS_BRANCH_URL = "https://korrakot-db.vercel.app/api/external/branch-metrics";
 const ADS_AD_URL = "https://korrakot-db.vercel.app/api/external/ad-metrics";
@@ -3655,6 +3681,33 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       const r = queueResult(cur, prev, { branch, byBranch: !!input.by_branch });
       if (ctx.lineGroupId) return await sendNumbersPrivately(ctx, formatQueueThai(r));
       return r;
+    }
+
+    case "clinic_room_usage": {
+      if (!canSeeClinicNumbers(ctx.caller.role)) return { error: CLINIC_NUMBERS_DENIED };
+      const rg = clinicRanges(input);
+      if (rg.error) return { error: rg.error };
+      const { from, to } = rg.cur!;
+      const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
+      if (days > 31) return { error: `ช่วงยาว ${days} วัน ดูได้ทีละไม่เกิน 31 วัน ให้ถามผู้ใช้ว่าเอาช่วงไหน` };
+      try {
+        // ขอทีละก้อนไม่เกิน 14 วัน และขอทีละก้อน ไม่ยิงพร้อมกัน ฐานข้อมูล Qlass เครื่องเล็กและพนักงานสาขาใช้อยู่
+        const parts: RoomStatsResponse[] = [];
+        for (const c of splitRange(from, to, 14)) {
+          const part = await getJsonWithKey(`${QLASS_ROOM_URL}?since=${c.from}&until=${c.to}`, "QLASS_EXTERNAL_API_KEY") as RoomStatsResponse;
+          if (part.error) throw new Error(String(part.error));
+          parts.push(part);
+        }
+        const r = roomResult(mergeRoomStats(parts), {
+          branch: input.branch ? String(input.branch) : undefined,
+          sortBy: input.sort_by, weekend: input.weekend === true, limit: input.limit,
+        });
+        if ("error" in r) return r;
+        if (ctx.lineGroupId) return await sendNumbersPrivately(ctx, formatRoomThai(r));
+        return r;
+      } catch (e) {
+        return { error: `ดึงการใช้ห้องจาก Qlass ไม่ได้: ${(e as Error).message} บอกผู้ถามตรง ๆ ห้ามเดาตัวเลข` };
+      }
     }
 
     case "clinic_meta_ads": {
