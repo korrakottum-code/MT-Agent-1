@@ -1496,7 +1496,10 @@ const TOOLS = [
       "เวลามีคนบอกว่า 'ถามทุกวันจนกว่าจะเสร็จ' ให้เปิดงานก่อนด้วย create_task แล้วตั้งเตือนซ้ำผูกกับงานนั้น " +
       "ถ้าสิ่งที่ต้องส่งตอนถึงเวลาต้องดูข้อมูล ณ ตอนนั้น (สรุปสถานะเช็กลิสต์ นับถอยหลังวันเปิดสาขา งานค้างของวันนี้ " +
       "ยอดเช็กชื่อ) ให้ใส่ live=true แล้วเขียน message เป็นคำสั่งว่าจะให้ทำอะไร ระบบจะให้คุณคิดเนื้อหาใหม่ทุกรอบตอนถึงเวลา " +
-      "ห้ามตั้งแบบข้อความธรรมดาแล้วเขียนว่า 'จะจี้เช็กลิสต์' เพราะสิ่งที่ส่งออกไปจะเป็นแค่ประโยคนั้นประโยคเดียว",
+      "ห้ามตั้งแบบข้อความธรรมดาแล้วเขียนว่า 'จะจี้เช็กลิสต์' เพราะสิ่งที่ส่งออกไปจะเป็นแค่ประโยคนั้นประโยคเดียว " +
+      "ADMIN และผู้บริหารสั่งจากแชทส่วนตัวให้ไปเตือนหรือจี้คนในกลุ่มได้ด้วย in_group เช่น 'ไปจี้พี่เอในกลุ่ม HEAD เรื่องรายงาน' " +
+      "ถ้าให้จี้ตอนนี้เลยให้ตั้ง remind_at เป็นอีก 1 นาที ข้อความจะไปโพสต์ในกลุ่มนั้นพร้อมแท็กชื่อ to_name " +
+      "เขียน message เป็นประโยคที่พูดกับคนถูกจี้ตรง ๆ ไม่ใส่ชื่อซ้ำ ไม่ต้องบอกว่าใครสั่ง เว้นแต่คนสั่งให้บอก",
     input_schema: {
       type: "object",
       properties: {
@@ -1511,6 +1514,11 @@ const TOOLS = [
         },
         remind_at: { type: "string", description: "เวลาเตือนครั้งแรก ISO 8601 +07:00 เช่น 2026-09-02T12:00:00+07:00" },
         to_name: { type: "string", description: "ชื่อเล่นคนที่ถูกเตือน ไม่ระบุ = ตัวเอง" },
+        in_group: {
+          type: "string",
+          description: "ชื่อกลุ่ม (หรือบางส่วนของชื่อ) ที่จะไปโพสต์เตือน ใช้เมื่อสั่งจากที่หนึ่งให้ไปเตือนในอีกกลุ่ม " +
+            "เฉพาะ ADMIN และผู้บริหาร ไม่ระบุ = ส่งในแชทที่สั่ง",
+        },
         repeat: {
           type: "string",
           enum: ["daily", "weekdays", "weekly"],
@@ -2153,6 +2161,9 @@ function dryRunGuard(name: string, ctx: Ctx): string | null {
   if (ADMIN_ONLY_TOOLS.has(name) && ctx.caller.role !== "ADMIN") {
     return "ทำรายการนี้ได้เฉพาะ ADMIN";
   }
+  if (name === "create_reminder" && (ctx as any).__input?.in_group && !canSeeClinicNumbers(ctx.caller.role)) {
+    return REMIND_IN_GROUP_DENIED;
+  }
   return null;
 }
 
@@ -2310,6 +2321,7 @@ function taskDeadlineMissing(input: any): string | null {
 // ตัวเลขธุรกิจของ Class Clinic (ยอดขาย ฯลฯ) ตั้มสั่ง 18 พ.ย. 2569 ว่าตอบได้เฉพาะ ADMIN กับ EXECUTIVE
 // และถ้าถามในกลุ่ม ตัวเลขต้องไปที่แชทส่วนตัวของคนถามเท่านั้น คนอื่นในกลุ่มห้ามเห็น
 const canSeeClinicNumbers = (role: string) => ["ADMIN", "EXECUTIVE"].includes(role);
+const REMIND_IN_GROUP_DENIED = "สั่งให้ไปเตือนในกลุ่มอื่นได้เฉพาะ ADMIN และผู้บริหาร ถ้าจะเตือนคนในกลุ่มให้พิมพ์สั่งในกลุ่มนั้นเอง";
 const CLINIC_NUMBERS_DENIED = "ข้อมูลตัวเลขของคลินิกเปิดให้เฉพาะผู้บริหาร (ADMIN และ EXECUTIVE) บอกผู้ถามตรง ๆ ว่าไม่มีสิทธิ์ดู ห้ามบอกตัวเลขใด ๆ";
 
 // ไฟล์เดียวกับที่แดชบอร์ด CEO ใช้ (Vercel deploy จาก main ของรีโปแดชบอร์ด) อัปเดตวันละครั้งตอนเช้า
@@ -2403,7 +2415,7 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
     };
   }
   if (ctx.dryRun && WRITE_TOOLS.has(name)) {
-    const denied = dryRunGuard(name, ctx);
+    const denied = dryRunGuard(name, { ...ctx, __input: input } as Ctx);
     if (denied) return { error: denied };
     return { ok: true, dry_run: "โหมดข้อสอบ ไม่ได้บันทึกจริง", tool: name, input };
   }
@@ -3898,8 +3910,28 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       if (isNaN(when.getTime())) return { error: "รูปแบบเวลาไม่ถูกต้อง ต้องเป็น ISO 8601" };
       if (when.getTime() < Date.now() - 60_000) return { error: "เวลาที่ตั้งเป็นอดีตไปแล้ว" };
 
+      // 6 ธ.ค. คลังอยากสั่งในแชทส่วนตัวแล้วให้แงวไปจี้ผู้จัดการในกลุ่ม ไม่ต้องไปพิมพ์ในกลุ่มเอง
+      let reminderChatId = ctx.lineGroupId ?? ctx.caller.line_user_id;
+      let postedIn: string | null = null;
+      if (input.in_group) {
+        if (!canSeeClinicNumbers(ctx.caller.role)) return { error: REMIND_IN_GROUP_DENIED };
+        const { data: gs, error: gErr } = await supabase.from("groups")
+          .select("line_group_id, group_name, is_active")
+          .ilike("group_name", `%${String(input.in_group).trim()}%`).limit(5);
+        if (gErr) return { error: gErr.message };
+        const usable = (gs ?? []).filter((g: any) => g.is_active !== false && /^[CR]/.test(String(g.line_group_id)));
+        if (usable.length === 0) {
+          const { data: all } = await supabase.from("groups").select("group_name").eq("is_active", true);
+          return {
+            error: `ไม่พบกลุ่มที่แงวเปิดใช้อยู่ชื่อ "${input.in_group}"`,
+            active_groups: (all ?? []).map((g: any) => g.group_name).filter(Boolean),
+          };
+        }
+        if (usable.length > 1) return { error: `ชื่อกลุ่มตรงหลายกลุ่ม: ${usable.map((g: any) => g.group_name).join(", ")} ระบุให้ชัดกว่านี้` };
+        reminderChatId = usable[0].line_group_id;
+        postedIn = usable[0].group_name;
+      }
       // กันตั้งซ้ำ: เคยเจอโมเดลไปหยิบคำสั่งเก่าในประวัติแชทมาทำใหม่ตอนผู้ใช้ถามเรื่องอื่น
-      const reminderChatId = ctx.lineGroupId ?? ctx.caller.line_user_id;
       const fullMessage = prefix + input.message;
       const { data: dups } = await supabase.from("reminders")
         .select("id, message, remind_at")
@@ -3952,6 +3984,7 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       const blocked = await getPushBlocked(supabase);
       return {
         reminder_set: data,
+        posted_in_group: postedIn ?? undefined,
         live,
         // ตั้งได้แต่ส่งไม่ออก ต้องบอกคนตั้งตั้งแต่ตอนนี้ ไม่ใช่ให้เขาไปรอแล้วผิดหวังทีหลัง
         delivery_warning: blocked ? describePushBlocked(blocked) : undefined,
@@ -3971,7 +4004,10 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
     case "list_reminders": {
       const { data, error } = await supabase.from("reminders")
         .select("id, message, kind, remind_at, repeat_rule, repeat_count, sent_at, last_error, last_failed_at, fail_count")
-        .eq("chat_id", ctx.lineGroupId ?? ctx.caller.line_user_id)
+        // ในแชทส่วนตัวรวมตัวเตือนที่คนนี้สั่งให้ไปโพสต์ในกลุ่มด้วย จะได้ดูและยกเลิกจากที่เดิมได้
+        .or(ctx.lineGroupId
+          ? `chat_id.eq.${ctx.lineGroupId}`
+          : `chat_id.eq.${ctx.caller.line_user_id},created_by_user_id.eq.${ctx.caller.id}`)
         .eq("status", "PENDING")
         .order("remind_at", { ascending: true }).limit(20);
       if (error) return { error: error.message };
