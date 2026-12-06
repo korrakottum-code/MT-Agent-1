@@ -18,6 +18,19 @@
 | ชุดบอลลูน `tests/burst-test.py` | 15/15 | GitHub Actions → Burst test (ใช้ secret ของ repo ไม่ต้องมีรหัสในเครื่อง) |
 | ตัวกันรั่ว + โมเดล `_shared/*.test.ts` | 53/53 | `npx deno@2 test --allow-env --allow-net supabase/functions/_shared/` |
 
+**5-6 ธ.ค. 2569 ขึ้นตัวจริงแล้ว** (main a5caeff) สอบล่าสุด hard 61/61 · cases-clinic 21/21 · burst 15/15
+- แท็กคนในกลุ่มได้จริง (textV2 mention, `_shared/line_mention.ts`) ตัวเตือนและประกาศ 09:00 แท็กเจ้าของงาน
+- ปิดสรุปรายวัน/รายสัปดาห์อัตโนมัติ (`AUTO_SUMMARIES_ON = false` ใน scheduled-jobs) ตั้มสั่ง "ทำเฉพาะที่คนสั่ง แอบอ่านเงียบ ๆ"
+- record_feedback มี `cant_do` ถ้ามีคนสั่งแล้วแงวทำไม่ได้ จะเก็บเป็น feedback kind CANT_DO และทักตั้ม (migration 032)
+- ผลแอดรายสาขา `clinic_ads_by_branch` และรายแอด `clinic_ads_by_ad` จาก Korrakot-DB (PR #71 ที่นั่น)
+- คลัง (EXECUTIVE) ดึงแงวเข้ากลุ่มใหม่แล้วแท็กแงวได้เลย กลุ่มที่ไม่เคยมีข้อความจะเปิดเอง (`openedByBoss`) และสั่ง set_group_active ได้
+- ADMIN/EXECUTIVE สั่งในแชทส่วนตัวให้ไปเตือนหรือจี้คนในกลุ่มได้ (`create_reminder` ช่อง `in_group`)
+- remember_preference ไม่ยอมบันทึกข้อที่เป็นการสั่งตามงาน (`chaseInPreference`) เพราะโมเดลชอบจำแล้วรับปากว่าจะตาม ทั้งที่ไม่ได้ตั้งอะไร ลบข้อแบบนี้ออกจาก preferences ของตั้มด้วยมือแล้วหนึ่งข้อ
+- การใช้ห้องแยกห้องแพทย์/ทรีตเมนต์/พยาบาล `clinic_room_usage` จาก Qlass `external-room-stats` (Qlass PR #277 #278 ลง migration และ deploy แล้ว)
+  ขอได้ทีละไม่เกิน 14 วันต่อครั้ง (30 วันใช้ 4-5 วินาทีบนฐานข้อมูล Qlass ใกล้เพดาน 8 วินาที) แงวแบ่งขอทีละก้อนเอง ช่วงรวมไม่เกิน 31 วัน
+- ยังไม่มีข้อมูลข้อร้องเรียนลูกค้าในระบบไหนเลย รอตั้มเลือกวิธีเก็บ
+- รอเจ้าของตัดสิน: จี้ทุก 1-2 ชั่วโมงในกลุ่ม HEAD (ตัวเตือนยังไม่รองรับรายชั่วโมง) · ปิดประกาศ 09:00 ไหม
+
 **20 พ.ย. ขึ้นตัวจริงแล้ว: แงวตอบยอดขาย คิว และงบแอด Meta ให้ผู้บริหาร** (line-webhook v172, commit be3f15a) ก่อนขึ้นรวมกับงาน 17 พ.ย. แล้วสอบบนตัวทดสอบ hard 58/58 · cases-clinic 10/10 · cases 16/16 · unit 72/72 หลังขึ้นสอบกับตัวจริงผ่าน GitHub cases-clinic 10/10 · cases 16/16 ยังไม่เห็นคนถามจริงในไลน์
 
 **18 พ.ย. แงวตอบยอดขายสาขา Class Clinic ได้ (`clinic_sales`)** อ่าน `data/sales.json` ของแดชบอร์ด CEO จาก `CLASS_SALES_URL` (ค่าเริ่มคือ class-ceo-dashboard.vercel.app/data/sales.json) คิดเลขใน `_shared/clinic_sales.ts` ไม่ให้โมเดลบวกเอง ตั้มสั่งว่าตัวเลขคลินิกดูได้เฉพาะ ADMIN กับ EXECUTIVE และถามในกลุ่มต้องส่งเข้าแชทส่วนตัว เครื่องมือจึงไม่คืนตัวเลขให้โมเดลเลยตอนอยู่ในกลุ่ม ค้นข้อความข้ามกลุ่มของคนที่ไม่ใช่ผู้บริหารไม่เห็นแชทส่วนตัวแล้ว (คำตอบตัวเลขอยู่ในนั้น) ข้อสอบ `tests/cases-clinic.json` 4/4 และ `cases.json` 16/16 ผ่านบนฟังก์ชันแยก `line-webhook-test` ซึ่งใช้กุญแจ `NGAEW_TEST_KEY` ไม่ใช่ `CRON_SECRET` ไลน์ไม่ได้ต่อกับตัวนั้น **20 พ.ย. เพิ่มคิว (`clinic_queues`) กับงบแอด Meta (`clinic_meta_ads`)** คิวอ่านจาก Qlass `external-queue-stats` ด้วย secret `QLASS_EXTERNAL_API_KEY` คีย์นี้ออกใหม่ 20 พ.ย. ใส่พร้อมกันสามที่ คือ Qlass, GitHub secret `QLASS_KEY` ของแดชบอร์ด CEO และแงว (คีย์เก่าใช้ไม่ได้แล้ว) อัตรามาจริงคิดจากคิวที่ปิดสถานะแล้วเท่านั้น ตรวจกับ Qlass แล้วตรง ข้อสอบ cases-clinic 7/7 · งบแอดอ่าน Korrakot-DB `/api/external/ads-spend` (ห้ามใช้ branch-metrics นับต่ำราว 74%) แงวมีคีย์ของตัวเอง secret `KORRAKOT_ADS_API_KEY` ตรงกับ Vercel env `EXTERNAL_API_KEY_NGAEW` ของ korrakot-db (ตั้มเลือก 20 พ.ย.) Korrakot-DB deploy รับคีย์นี้แล้ว 20 พ.ย. ตรวจกับฐานแล้วตรง (ก.ย. 9,861,826 · ต.ค. 9,704,238) ข้อสอบ cases-clinic 10/10 · ช่วงวันที่ยังไม่เคยถาม Korrakot-DB ตอบช้าได้ราว 80 วินาที จึงตั้งเวลารอ 90 วินาทีแล้วให้แงวบอกให้ถามใหม่ เจอ WORKER_RESOURCE_LIMIT หนึ่งครั้งตอนรอนาน ลองซ้ำสองรอบไม่เกิดอีก · **20 พ.ย. คูปอง TT (`clinic_tt_coupons`)** อ่านจาก class-tt-report ช่อง `tt-coupon-stats` ด้วย secret `TT_STATS_API_KEY` ข้อมูลมาจากตาราง `tt_coupon_bills` ที่ cron ในโปรเจกต์นั้นดึงจาก POS ทุกเช้าตี 3 (เดือนนี้ถึงเมื่อวาน) ไม่ได้แก้ฟังก์ชันรายงานอีเมลเดิม ต.ค. ตรงรายงาน 3,390 บิล · 6,063 ใบ ไม่มีจำนวนลูกค้า (คน) เพราะข้อมูลรายบิลไม่มีรหัสลูกค้า
