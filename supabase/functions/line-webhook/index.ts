@@ -2320,6 +2320,31 @@ function taskDeadlineMissing(input: any): string | null {
 
 // ตัวเลขธุรกิจของ Class Clinic (ยอดขาย ฯลฯ) ตั้มสั่ง 18 พ.ย. 2569 ว่าตอบได้เฉพาะ ADMIN กับ EXECUTIVE
 // และถ้าถามในกลุ่ม ตัวเลขต้องไปที่แชทส่วนตัวของคนถามเท่านั้น คนอื่นในกลุ่มห้ามเห็น
+// 5-6 ธ.ค. สั่งให้ตามงานเลยกำหนด แงวไปเรียก remember_preference แล้วรับปากว่าจะตามให้ ทั้งที่ไม่ได้ตั้งอะไร
+// กฎในคำสั่งระบบกันได้บางรอบ รอบอื่นยังหลุด เลยกันที่ตัวเครื่องมือ: ข้อที่เป็นการตามงานและไม่มีอยู่ในของเดิมจะไม่ให้บันทึก
+// เทียบกับของเดิมเพราะเครื่องมือนี้ต้องส่งข้อกำหนดเดิมกลับมาทั้งก้อน ถ้ากันทุกข้อ คนที่เคยมีข้อแบบนี้จะแก้อะไรไม่ได้อีกเลย
+const CHASE_RE = /ตามงาน|ติดตามงาน|ตามจิก|ทักจิก|จี้งาน|จี้ให้|ทวงงาน|เลยกำหนด|แท็กถาม|แท็กตาม|ถามส่วนตัว|ทักถาม/;
+async function chaseInPreference(ctx: Ctx, input: any): Promise<string | null> {
+  const squash = (t: string) => t.replace(/\s+/g, "");
+  let old = "";
+  if (input.scope === "org") {
+    const { data } = await supabase.from("org_settings").select("value").eq("key", "bot_persona").maybeSingle();
+    old = String(data?.value ?? "");
+  } else {
+    const { data } = await supabase.from("users").select("preferences").eq("id", ctx.caller.id).maybeSingle();
+    old = String(data?.preferences ?? "");
+  }
+  const oldSquashed = squash(old);
+  const added = String(input.preferences ?? "").split(/[,\n]|\s{2,}/)
+    .map((c) => c.trim())
+    .filter((c) => c && CHASE_RE.test(c) && !oldSquashed.includes(squash(c)));
+  if (added.length === 0) return null;
+  return `ไม่ได้บันทึก เพราะข้อนี้เป็นการสั่งให้ตามงาน ไม่ใช่วิธีพูด: "${added[0].slice(0, 120)}" ` +
+    "การจำไว้ไม่ได้ทำให้แงวไปตามใครเลย ทุกเช้า 09:00 ระบบประกาศงานเลยกำหนดในแต่ละกลุ่มพร้อมแท็กเจ้าของงาน และทักเจ้าของงานส่วนตัวให้อยู่แล้ว " +
+    "บอกผู้ใช้ตามนี้ ถ้าเขาอยากได้ถี่กว่านี้หรือเวลาอื่นให้ใช้ create_reminder แบบ live " +
+    "ถ้าในคำขอมีเรื่องวิธีพูดจริง ๆ ด้วย ให้เรียกใหม่โดยตัดข้อที่เป็นการตามงานออก";
+}
+
 const canSeeClinicNumbers = (role: string) => ["ADMIN", "EXECUTIVE"].includes(role);
 const REMIND_IN_GROUP_DENIED = "สั่งให้ไปเตือนในกลุ่มอื่นได้เฉพาะ ADMIN และผู้บริหาร ถ้าจะเตือนคนในกลุ่มให้พิมพ์สั่งในกลุ่มนั้นเอง";
 const CLINIC_NUMBERS_DENIED = "ข้อมูลตัวเลขของคลินิกเปิดให้เฉพาะผู้บริหาร (ADMIN และ EXECUTIVE) บอกผู้ถามตรง ๆ ว่าไม่มีสิทธิ์ดู ห้ามบอกตัวเลขใด ๆ";
@@ -2407,6 +2432,10 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
   if (name === "create_task") {
     const missing = taskDeadlineMissing(input);
     if (missing) return { error: missing };
+  }
+  if (name === "remember_preference") {
+    const blocked = await chaseInPreference(ctx, input);
+    if (blocked) return { error: blocked };
   }
   if (ctx.readOnly && (WRITE_TOOLS.has(name) || SENDS_OUTWARD.has(name))) {
     return {
