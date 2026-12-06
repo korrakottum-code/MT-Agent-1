@@ -29,6 +29,7 @@ import {
 import { formatSalesThai, isIsoDate, salesQuery, shiftMonths, type SalesFile } from "../_shared/clinic_sales.ts";
 import { formatQueueThai, pickBranch, queueResult, type QueueStats } from "../_shared/clinic_queue.ts";
 import { adsResult, formatAdsThai, type SpendResponse } from "../_shared/clinic_ads.ts";
+import { AD_SORTS, adsAdResult, type AdMetricsResponse, formatAdsAdThai } from "../_shared/clinic_ads_ad.ts";
 import { adsBranchResult, type BranchMetricsResponse, formatAdsBranchThai, SORTS as ADS_BRANCH_SORTS } from "../_shared/clinic_ads_branch.ts";
 import { formatTTThai, ttResult, type TTStats } from "../_shared/clinic_tt.ts";
 
@@ -808,6 +809,30 @@ async function holdNewGroup(lineGroupId: string) {
       `ถ้าเป็นกลุ่มงานของทีม บอกแงวในแชทนี้ว่า "เปิดกลุ่ม ${groupName ?? "ชื่อกลุ่ม"}"`,
     24 * 3600_000,
   );
+}
+
+// 6 ธ.ค. ตั้มเปิดสิทธิ์ให้คลังดึงแงวเข้ากลุ่มได้เอง: กลุ่มใหม่ที่ยังไม่เคยเปิด ถ้า ADMIN หรือ EXECUTIVE แท็กแงว เปิดกลุ่มให้ทันที
+// เฉพาะกลุ่มที่ไม่เคยมีข้อความเก็บไว้เลย กลุ่มที่เคยเปิดแล้วถูกปิดทีหลังมีคนตั้งใจปิด ต้องสั่ง "เปิดกลุ่ม" ตรง ๆ
+async function openedByBoss(event: any): Promise<boolean> {
+  const groupId = event.source?.groupId;
+  const userId = event.source?.userId;
+  if (!groupId || !userId || event.message?.type !== "text") return false;
+  if (!mentionsBot(event.message) && !isCallingAI(String(event.message?.text ?? ""))) return false;
+  const { data: u } = await supabase.from("users").select("role, display_name, is_active")
+    .eq("line_user_id", userId).maybeSingle();
+  if (!u?.is_active || !["ADMIN", "EXECUTIVE"].includes(u.role)) return false;
+  const { count } = await supabase.from("messages").select("id", { count: "exact", head: true })
+    .eq("line_group_id", groupId);
+  if ((count ?? 0) > 0) return false;
+  const { data: g } = await supabase.from("groups").update({ is_active: true })
+    .eq("line_group_id", groupId).eq("is_active", false).select("group_name").maybeSingle();
+  if (!g) return false;
+  if (u.role !== "ADMIN") {
+    await notifyAdmins(supabase, pushAsBot, `group_opened_${groupId}`,
+      `${u.display_name ?? "ผู้บริหาร"} แท็กแงวในกลุ่มใหม่ "${g.group_name ?? "ไม่ทราบชื่อ"}" แงวเปิดกลุ่มให้แล้ว ` +
+        `ถ้าไม่ใช่กลุ่มงาน บอกแงวว่า "ปิดกลุ่ม ${g.group_name ?? "ชื่อกลุ่ม"}"`, 24 * 3600_000);
+  }
+  return true;
 }
 
 // คนที่ไม่มีในรายชื่อและไม่เคยพิมพ์ในกลุ่มที่เปิดอยู่ คือคนนอกที่แอดแงวเป็นเพื่อน
@@ -1647,7 +1672,7 @@ const TOOLS = [
   {
     name: "set_group_active",
     description:
-      "เปิดหรือปิดการทำงานของแงวในกลุ่ม (เฉพาะ ADMIN) ใช้เมื่อ ADMIN สั่ง 'เปิดกลุ่ม X' หรือ 'ปิดกลุ่ม X' " +
+      "เปิดหรือปิดการทำงานของแงวในกลุ่ม (เฉพาะ ADMIN และ EXECUTIVE) ใช้เมื่อสั่ง 'เปิดกลุ่ม X' หรือ 'ปิดกลุ่ม X' " +
       "กลุ่มที่ปิดอยู่แงวไม่ตอบ ไม่เก็บข้อความ ไม่ส่งสรุป กลุ่มใหม่ทุกกลุ่มเริ่มจากปิด",
     input_schema: {
       type: "object",
@@ -1965,7 +1990,7 @@ const TOOLS = [
       "ผลแอด Meta ของ Class Clinic แยกรายสาขา: งบ จำนวนคนทักจากแอด ค่าแอดต่อคนทัก และสัดส่วนคนที่คุยจริงครบ 3 ข้อความ " +
       "ใช้เมื่อถามว่าสาขาไหนใช้งบแอดเท่าไหร่ สาขาไหนได้คนทักเยอะ/น้อย ค่าแอดต่อคนทักแพง หรือคนทักลดลงเทียบเดือนก่อน " +
       "นับเฉพาะแอดที่ชื่อบอกสาขา งบทั้งเครือต้องใช้ clinic_meta_ads ห้ามเอาผลรวมสาขามาบอกเป็นงบทั้งเครือ " +
-      "คนทักไม่ใช่จำนวนจองหรือซื้อ ห้ามพูดว่าแอดพาคนมาจองกี่คน ไม่มีผลรายแอดรายตัว ถ้าถูกถามให้บอกว่ายังไม่มี " +
+      "คนทักไม่ใช่จำนวนจองหรือซื้อ ห้ามพูดว่าแอดพาคนมาจองกี่คน ถ้าถามเป็นรายแอดใช้ clinic_ads_by_ad " +
       "เครื่องมือคิดเลขให้เสร็จ ห้ามคำนวณเอง " +
       "ดูได้เฉพาะ ADMIN และ EXECUTIVE ถ้าถามในกลุ่ม เครื่องมือส่งตัวเลขเข้าแชทส่วนตัวเอง คุณแค่บอกว่าส่งแล้ว ห้ามพูดตัวเลขในกลุ่ม",
     input_schema: {
@@ -1980,6 +2005,29 @@ const TOOLS = [
           description: "spend งบมากสุด · inbox คนทักมากสุด · cost_per_inbox แพงสุดต่อคนทัก · talked_pct คุยจริงมากสุด · inbox_change คนทักลดมากสุด (ต้องมี compare)",
         },
         limit: { type: "number", description: "จำนวนสาขาที่ต้องการ ไม่ใส่ = ทุกสาขา" },
+      },
+      required: ["date_from", "date_to"],
+    },
+  },
+  {
+    name: "clinic_ads_by_ad",
+    description:
+      "ผลแอด Meta ของ Class Clinic รายแอด (แอดแต่ละตัว): งบ จำนวนคนทัก ค่าแอดต่อคนทัก และสัดส่วนคนที่คุยจริงครบ 3 ข้อความ " +
+      "ใช้เมื่อถามว่าแอดตัวไหนได้คนทักเยอะ แอดตัวไหนแพงต่อคนทัก แอดตัวไหนคนคุยจริงเยอะ หรือแอดของสาขาใดสาขาหนึ่ง " +
+      "ถ้าถามระดับสาขาใช้ clinic_ads_by_branch งบทั้งเครือใช้ clinic_meta_ads " +
+      "คนทักไม่ใช่จำนวนจองหรือซื้อ ห้ามพูดว่าแอดพาคนมาจองกี่คน เครื่องมือคิดเลขให้เสร็จ ห้ามคำนวณเอง " +
+      "ดูได้เฉพาะ ADMIN และ EXECUTIVE ถ้าถามในกลุ่ม เครื่องมือส่งตัวเลขเข้าแชทส่วนตัวเอง คุณแค่บอกว่าส่งแล้ว ห้ามพูดตัวเลขในกลุ่ม",
+    input_schema: {
+      type: "object",
+      properties: {
+        date_from: { type: "string", description: "วันเริ่ม YYYY-MM-DD แบบ ค.ศ." },
+        date_to: { type: "string", description: "วันสุดท้าย YYYY-MM-DD รวมวันนั้นด้วย" },
+        branch: { type: "string", description: "ชื่อหรือรหัสสาขา เฉพาะแอดของสาขานั้น ไม่ใส่ = ทุกแอด" },
+        sort_by: {
+          type: "string", enum: [...AD_SORTS],
+          description: "spend งบมากสุด · inbox คนทักมากสุด · cpi แพงสุดต่อคนทัก · pctDepth3 คุยจริงมากสุด",
+        },
+        limit: { type: "number", description: "จำนวนแอด ค่าเริ่ม 10 สูงสุด 30" },
       },
       required: ["date_from", "date_to"],
     },
@@ -2322,6 +2370,7 @@ async function getJsonWithKey(url: string, keyName: string): Promise<any> {
 const QLASS_STATS_URL = "https://hjuvtsjjtucdirlkdgwa.supabase.co/functions/v1/external-queue-stats";
 const ADS_SPEND_URL = "https://korrakot-db.vercel.app/api/external/ads-spend";
 const ADS_BRANCH_URL = "https://korrakot-db.vercel.app/api/external/branch-metrics";
+const ADS_AD_URL = "https://korrakot-db.vercel.app/api/external/ad-metrics";
 const TT_STATS_URL = "https://aupfhfwixmbzitovqbkg.supabase.co/functions/v1/tt-coupon-stats";
 
 // ถูกถามในกลุ่ม: ส่งข้อความที่คิดเสร็จแล้วเข้าแชทส่วนตัวของคนถาม แล้วคืนให้โมเดลแค่ว่าส่งแล้ว
@@ -3604,6 +3653,40 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       return r;
     }
 
+    case "clinic_ads_by_ad": {
+      if (!canSeeClinicNumbers(ctx.caller.role)) return { error: CLINIC_NUMBERS_DENIED };
+      const rg = clinicRanges(input, { endBeforeToday: true });
+      if (rg.error) return { error: rg.error };
+      const sortBy = AD_SORTS.includes(input.sort_by) ? input.sort_by : "spend";
+      const limit = Math.max(1, Math.min(Number(input.limit) || 10, 30));
+      // แพงต่อคนทักหรือคุยจริง ต้องตัดแอดงบน้อยออก ไม่งั้นแอดงบ 30 บาทที่บังเอิญได้คนเดียวขึ้นอันดับหนึ่ง
+      const minSpend = sortBy === "cpi" || sortBy === "pctDepth3" ? 1000 : 0;
+      let branchCode = "";
+      try {
+        if (input.branch) {
+          // ชื่อสาขาภาษาไทยแปลงเป็นรหัสจากผลรายสาขาช่วงเดียวกัน ไม่ฝังตารางรหัสไว้ในแงว
+          const q = String(input.branch).toLowerCase().replace(/\s+/g, "");
+          const br = await getJsonWithKey(`${ADS_BRANCH_URL}?since=${rg.cur!.from}&until=${rg.cur!.to}`, "KORRAKOT_ADS_API_KEY") as BranchMetricsResponse;
+          const hit = br.branches.filter((b) => b.code.toLowerCase() === q || b.name.toLowerCase().replace(/\s+/g, "").includes(q));
+          if (hit.length !== 1) {
+            return { error: hit.length === 0
+              ? `ไม่พบสาขา "${input.branch}" ในแอดช่วงนี้ สาขาที่มีแอด: ${br.branches.map((b) => b.name).join(", ")}`
+              : `"${input.branch}" ตรงหลายสาขา: ${hit.map((b) => b.name).join(", ")} ให้ถามผู้ใช้ว่าสาขาไหน` };
+          }
+          branchCode = hit[0].code;
+        }
+        const qs = new URLSearchParams({ since: rg.cur!.from, until: rg.cur!.to, sortBy, limit: String(limit), minSpend: String(minSpend) });
+        if (branchCode) qs.set("branch", branchCode);
+        const res = await getJsonWithKey(`${ADS_AD_URL}?${qs}`, "KORRAKOT_ADS_API_KEY") as AdMetricsResponse;
+        const r = adsAdResult(res);
+        if (rg.clipped) r.note += ` · ช่วงที่ขอเลยวันนี้ จึงนับถึง ${rg.cur!.to} (เมื่อวาน)`;
+        if (ctx.lineGroupId) return await sendNumbersPrivately(ctx, formatAdsAdThai(r));
+        return r;
+      } catch (e) {
+        return { error: `ดึงผลแอดรายตัวจาก Korrakot-DB ไม่ได้: ${(e as Error).message} บอกผู้ถามตรง ๆ ห้ามเดาตัวเลข` };
+      }
+    }
+
     case "clinic_tt_coupons": {
       if (!canSeeClinicNumbers(ctx.caller.role)) return { error: CLINIC_NUMBERS_DENIED };
       const rg = clinicRanges(input);
@@ -4203,7 +4286,8 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
     }
 
     case "set_group_active": {
-      if (ctx.caller.role !== "ADMIN") return { error: "เฉพาะ ADMIN เท่านั้นที่เปิดหรือปิดกลุ่มได้" };
+      // 6 ธ.ค. ตั้มเปิดสิทธิ์ให้คลัง (EXECUTIVE) เปิดปิดกลุ่มเองได้ คลังดึงแงวเข้ากลุ่มงานเองบ่อย
+      if (!["ADMIN", "EXECUTIVE"].includes(ctx.caller.role)) return { error: "เฉพาะ ADMIN และผู้บริหารเท่านั้นที่เปิดหรือปิดกลุ่มได้" };
       const { data: found, error: findError } = await supabase.from("groups")
         .select("id, group_name, is_active")
         .ilike("group_name", `%${String(input.group_name).trim()}%`).limit(5);
@@ -5337,7 +5421,7 @@ async function handleEvent(event: any, sim?: Sim) {
       await holdNewGroup(event.source.groupId);
       return;
     }
-    if (g.is_active === false) return;
+    if (g.is_active === false && !(await openedByBoss(event))) return;
   } else if (event.source?.userId && await isOutsider(event.source.userId)) {
     await noteOutsider(event.source.userId, event.type === "message" ? String(event.message?.text ?? "") : "");
     await lineSend("/v2/bot/message/reply", {
