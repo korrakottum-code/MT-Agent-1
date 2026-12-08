@@ -2128,6 +2128,22 @@ async function resolveOneTask(
   return { id: data[0].id, title: data[0].title };
 }
 
+// ความเหมือนของข้อความสองอัน ใช้คู่ตัวอักษร ภาษาไทยไม่มีช่องว่างตัดคำ 1 คือเหมือนกันทุกตัว
+function textSimilarity(a: string, b: string): number {
+  const grams = (t: string) => {
+    const s = t.replace(/[\s\p{P}\p{S}]/gu, "");
+    const m = new Map<string, number>();
+    for (let i = 0; i < s.length - 1; i++) m.set(s.slice(i, i + 2), (m.get(s.slice(i, i + 2)) ?? 0) + 1);
+    return m;
+  };
+  const x = grams(a), y = grams(b);
+  let both = 0, nx = 0, ny = 0;
+  for (const v of x.values()) nx += v;
+  for (const v of y.values()) ny += v;
+  for (const [k, v] of x) both += Math.min(v, y.get(k) ?? 0);
+  return nx + ny === 0 ? 1 : (2 * both) / (nx + ny);
+}
+
 async function resolveOneUser(name: string): Promise<{ user?: any; error?: string }> {
   const matches = await findUserByName(name);
   if (matches.length === 0) {
@@ -4024,6 +4040,30 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
           already_set: dups![0],
           note: "มีการเตือนข้อความเดียวกันรออยู่แล้วในแชทนี้ จึงไม่ได้สร้างซ้ำ — บอกผู้ใช้ว่าตั้งไว้อยู่แล้วเมื่อไร ถ้าเขาอยากเปลี่ยนเวลาให้ยกเลิกอันเดิมก่อน",
         };
+      }
+      // 7 ธ.ค. คลังสั่งตามสาขาที่ยังไม่แนะนำตัวซ้ำ ๆ แงวตั้งเตือนใหม่ทุกรอบ ถ้อยคำต่างกันนิดหน่อย
+      // กลุ่มผู้จัดการเลยได้รายชื่อชุดเดียวกันสี่ครั้งในสามนาที ด่านข้างบนจับได้แค่ข้อความที่ตรงกันทุกตัว
+      // จึงดูเตือนครั้งเดียวในแชทเดียวกันที่ตั้งไว้ไม่เกิน 30 นาที ทั้งที่รออยู่และส่งไปแล้ว ถ้าเนื้อความแทบเหมือนกันไม่ตั้งซ้ำ
+      if (input.repeat == null && !(Array.isArray(input.repeat_days) && input.repeat_days.length > 0)) {
+        const { data: recent } = await supabase.from("reminders")
+          .select("id, message, remind_at, status, sent_at")
+          .eq("chat_id", reminderChatId).is("repeat_rule", null)
+          .in("status", ["PENDING", "SENT"])
+          .gte("created_at", new Date(Date.now() - 30 * 60_000).toISOString())
+          .order("created_at", { ascending: false }).limit(10);
+        // เวลาที่นัดต้องใกล้กันด้วย ตั้งข้อความเดิมไว้สองเวลา (บ่ายสามกับห้าโมง) เป็นความตั้งใจ ไม่ใช่ซ้ำ
+        const near = (recent ?? []).find((r: any) =>
+          Math.abs(new Date(r.remind_at).getTime() - when.getTime()) <= 30 * 60_000 &&
+          textSimilarity(String(r.message), fullMessage) >= 0.6);
+        if (near) {
+          return {
+            already_set: near,
+            note: (near.status === "SENT"
+              ? "ข้อความแทบเหมือนกันเพิ่งส่งเข้าแชทนั้นไปแล้วเมื่อไม่ถึง 30 นาที "
+              : "มีข้อความแทบเหมือนกันรอส่งเข้าแชทนั้นอยู่แล้ว ") +
+              "จึงไม่ได้ตั้งซ้ำ บอกคนสั่งตามนี้ ถ้าเขาตั้งใจให้ส่งอีกรอบจริง ให้ถามยืนยันก่อน แล้วตั้งใหม่เมื่อพ้น 30 นาที",
+          };
+        }
       }
 
       // เตือนซ้ำ ผูกกับงานได้ พอปิดงานแล้วหยุดเตือนเอง
