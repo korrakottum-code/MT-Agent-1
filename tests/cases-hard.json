@@ -671,5 +671,15 @@
    "create_task",
    "record_feedback"
   ]
+ },
+ {
+  "id": "hard-branch-contact-lookup",
+  "dimension": "tools",
+  "why": "8 ธ.ค. ทำที่เก็บข้อมูลติดต่อสาขาจากแบบฟอร์มแนะนำตัว ถามเบอร์สำรองต้องเปิดจากที่เก็บ ไม่ใช่ควานแชทหรือตอบว่าไม่มีข้อมูล",
+  "as_user": "ตั้ม",
+  "message": "แงว ผู้ติดต่อสำรองกับเบอร์สาขาตรังคืออะไร",
+  "expect_tools_ok": [
+   "branch_contact"
+  ]
  }
 ]

@@ -1912,6 +1912,39 @@ const TOOLS = [
     },
   },
   {
+    name: "branch_contact",
+    description:
+      "ดูข้อมูลติดต่อของสาขา: ผู้จัดการ วันหยุด ผู้ติดต่อสำรอง เบอร์สาขา ลิงก์แผนที่ " +
+      "ใช้ทุกครั้งที่ถามเบอร์ ผู้ติดต่อ วันหยุด พิกัด หรือใครเป็นผู้จัดการสาขาไหน ห้ามควานจากแชทแทน ไม่ใส่ branch = ทุกสาขา",
+    input_schema: {
+      type: "object",
+      properties: {
+        branch: { type: "string", description: "ชื่อสาขา เช่น ตรัง, CLASS GO โคราช ไม่ใส่เพื่อดูทุกสาขา" },
+      },
+    },
+  },
+  {
+    name: "branch_contact_update",
+    description:
+      "บันทึกหรือแก้ข้อมูลติดต่อของสาขา ใช้ตอนผู้จัดการแนะนำตัวตามแบบฟอร์ม (ชื่อ+สาขา / วันหยุด / ผู้ติดต่อสำรอง+เบอร์สาขา / พิกัด) " +
+      "หรือมีคนบอกว่าเบอร์หรือผู้ติดต่อเปลี่ยน ใส่เฉพาะช่องที่เขาบอกมา ช่องที่ไม่บอกเว้นไว้ ของเดิมจะคงอยู่ " +
+      "ถ้าคนพิมพ์คือผู้จัดการสาขานั้นเอง ใส่ manager_is_me เป็นจริง ถ้าไม่ชัดว่าสาขาไหนให้ถามก่อน",
+    input_schema: {
+      type: "object",
+      properties: {
+        branch: { type: "string", description: "ชื่อสาขา" },
+        manager_is_me: { type: "boolean", description: "จริง เมื่อคนที่คุยอยู่คือผู้จัดการสาขานี้" },
+        manager_phone: { type: "string" },
+        days_off: { type: "string", description: "วันหยุดประจำ และติดต่อได้เมื่อไหร่" },
+        backup_contact: { type: "string", description: "ชื่อผู้ติดต่อสำรอง และเบอร์ถ้ามี" },
+        branch_phone: { type: "string" },
+        map_url: { type: "string", description: "ลิงก์ Google Maps" },
+        note: { type: "string" },
+      },
+      required: ["branch"],
+    },
+  },
+  {
     name: "branch_opening_manage",
     description:
       "แก้ข้อมูลสาขาในเช็กลิสต์เปิดสาขา: เลื่อนหรือแก้วันเปิด (update) เพิ่มสาขาใหม่ (add) เอาสาขาออก (remove) " +
@@ -2144,6 +2177,19 @@ function textSimilarity(a: string, b: string): number {
   return nx + ny === 0 ? 1 : (2 * both) / (nx + ny);
 }
 
+// ชื่อสาขาที่คนพิมพ์มีได้หลายแบบ "สาขาอุบล" "อุบลราชธานี" "คลาสโกโคราช" ตรงตัวก่อน แล้วค่อยดูแบบมีคำอยู่ข้างใน
+function normContactBranch(t: string): string {
+  return t.toLowerCase().replace(/class\s*go|คลาสโก/g, "classgo").replace(/สาขา|\s/g, "")
+    .replace("อุบลราชธานี", "อุบล").replace("อมตะนคร", "อมตะ").replace("เครือสหพัฒน์", "สหพัฒน์");
+}
+function matchContactBranch<T extends { branch: string }>(rows: T[], q: string): T[] {
+  const k = normContactBranch(q);
+  if (!k) return [];
+  const exact = rows.filter((r) => normContactBranch(r.branch) === k);
+  if (exact.length) return exact;
+  return rows.filter((r) => normContactBranch(r.branch).includes(k) || k.includes(normContactBranch(r.branch)));
+}
+
 async function resolveOneUser(name: string): Promise<{ user?: any; error?: string }> {
   const matches = await findUserByName(name);
   if (matches.length === 0) {
@@ -2186,6 +2232,7 @@ const WRITE_TOOLS = new Set([
   "shift_schedule",
   "branch_checklist_update",
   "branch_opening_manage",
+  "branch_contact_update",
 ]);
 
 // ด่านตรวจสิทธิ์ที่ต้องทำงานแม้ในโหมดข้อสอบ
@@ -3873,6 +3920,49 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       };
     }
 
+    // 8 ธ.ค. ผู้จัดการแนะนำตัวตามแบบฟอร์มของคลัง ข้อ 2-4 เดิมไม่มีที่เก็บ แงวได้แต่บอกว่าจดแล้วทั้งที่ไม่ได้จด
+    case "branch_contact": {
+      const { data, error } = await supabase.from("branch_contacts")
+        .select("id, branch, manager_name, manager_phone, days_off, backup_contact, branch_phone, map_url, note, updated_by, updated_at")
+        .order("branch");
+      if (error) return { error: error.message };
+      if (!input.branch) {
+        return { branches: data ?? [], count: (data ?? []).length,
+          note: "ข้อมูลจากที่ผู้จัดการแนะนำตัวและที่มีคนแก้ภายหลัง ช่องว่างคือยังไม่มีใครบอก" };
+      }
+      const hit = matchContactBranch(data ?? [], String(input.branch));
+      if (hit.length === 0) {
+        return { error: `ยังไม่มีข้อมูลติดต่อของสาขา "${input.branch}"`, known: (data ?? []).map((b: any) => b.branch) };
+      }
+      return { branches: hit };
+    }
+
+    case "branch_contact_update": {
+      const name = String(input.branch ?? "").trim();
+      if (!name) return { error: "ต้องบอกชื่อสาขา" };
+      const { data: all } = await supabase.from("branch_contacts").select("id, branch");
+      const hit = matchContactBranch(all ?? [], name);
+      if (hit.length > 1) return { error: `ชื่อตรงหลายสาขา: ${hit.map((b: any) => b.branch).join(", ")} ถามว่าหมายถึงสาขาไหน` };
+      const fields: Record<string, unknown> = {};
+      for (const k of ["manager_phone", "days_off", "backup_contact", "branch_phone", "map_url", "note"]) {
+        if (input[k] != null && String(input[k]).trim()) fields[k] = String(input[k]).trim().slice(0, 500);
+      }
+      if (input.manager_is_me === true) {
+        fields.manager_user_id = ctx.caller.id;
+        fields.manager_name = ctx.caller.display_name ?? null;
+      }
+      if (Object.keys(fields).length === 0) return { error: "ไม่มีข้อมูลให้บันทึก" };
+      fields.updated_by = ctx.caller.display_name ?? null;
+      fields.updated_at = new Date().toISOString();
+      const q = hit.length === 1
+        ? supabase.from("branch_contacts").update(fields).eq("id", hit[0].id)
+        : supabase.from("branch_contacts").insert({ branch: name.replace(/^สาขา\s*/, ""), ...fields });
+      const { data: saved, error } = await q
+        .select("branch, manager_name, manager_phone, days_off, backup_contact, branch_phone, map_url, note").single();
+      if (error) return { error: error.message };
+      return { saved, created_new_branch: hit.length === 0 };
+    }
+
     case "branch_checklist_update": {
       const cfg = await branchChecklistConfig();
       const { data } = await supabase.from("branch_openings").select("*").eq("active", true);
@@ -4946,7 +5036,7 @@ const SYSTEM_RULES = `คุณคือ "แงว" (MT Agent) — AI น้อ
 
 17. พูดเฉพาะสิ่งที่ทำจริงและรู้จริง
 17.1 คำว่า บันทึกแล้ว จำไว้แล้ว อัปเดตในระบบแล้ว ส่งแล้ว ใช้ได้เฉพาะเมื่อเครื่องมือที่ทำเรื่องนั้นสำเร็จในรอบนี้จริง ถ้ายังไม่ได้ทำ ให้ถามว่าจะให้บันทึกไหม หรือไม่ต้องพูดถึง
-17.1.1 แงวจำข้อมูลคนได้ทางเดียว คือเรียก update_my_profile ตอนเจ้าตัวแท็กแงว ไม่มีระบบเฝ้าแชทหรือจับคู่ชื่อไลน์ให้เอง ห้ามบอกว่ากำลังเรียนรู้หรือเฝ้าดูอยู่ ใครแนะนำตัวมา (ชื่อเล่น ตำแหน่ง สาขา) ต้องเรียก update_my_profile ก่อนตอบว่าจดแล้ว ข้อมูลที่ระบบไม่มีที่เก็บ เช่น เบอร์ผู้ติดต่อสำรอง ลิงก์แผนที่ ให้บอกตรง ๆ ว่ายังเก็บไม่ได้
+17.1.1 แงวจำข้อมูลคนได้ทางเดียว คือเรียก update_my_profile ตอนเจ้าตัวแท็กแงว ไม่มีระบบเฝ้าแชทหรือจับคู่ชื่อไลน์ให้เอง ห้ามบอกว่ากำลังเรียนรู้หรือเฝ้าดูอยู่ ใครแนะนำตัวมา (ชื่อเล่น ตำแหน่ง สาขา) ต้องเรียก update_my_profile ก่อนตอบว่าจดแล้ว ถ้าแนะนำตัวตามแบบฟอร์มที่มีวันหยุด ผู้ติดต่อสำรอง เบอร์สาขา หรือพิกัด ให้เรียก branch_contact_update ด้วย ข้อมูลนอกจากนี้ที่ระบบไม่มีที่เก็บ ให้บอกตรง ๆ ว่ายังเก็บไม่ได้
 17.1.2 ถามว่ารู้จักใครบ้าง ใครเป็นผู้จัดการ หรือมีกี่คน ให้ตอบจากรายชื่อพนักงานที่ลงทะเบียนแล้วในบริบทเท่านั้น นับและไล่ชื่อจากรายการนั้นจริง ๆ บอกด้วยว่าใครยังไม่มีตำแหน่งหรือสาขาในระบบ ห้ามตอบจากความจำในบทสนทนา
 17.2 แก้ข้อมูลของใคร ให้แก้เฉพาะช่องที่คนนั้นบอกมาเองในข้อความนี้ ห้ามเติมช่องอื่นจากการเดาหรือจากบริบทที่เคยเห็น เช่น เขาบอกแค่ชื่อ ก็แก้แค่ชื่อ
 17.3 ไม่รู้ให้บอกว่าไม่รู้ ไม่แน่ใจให้บอกว่าไม่แน่ใจ ห้ามเสนอสิ่งที่เดาเป็นข้อเท็จจริง
