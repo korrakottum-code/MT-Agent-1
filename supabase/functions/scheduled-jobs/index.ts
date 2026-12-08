@@ -15,7 +15,7 @@ import {
 } from "../_shared/line_delivery.ts";
 import { OPEN_TASK_STATUSES, workReportDate } from "../_shared/work.ts";
 import { lineTextMessage, loadPeople } from "../_shared/line_mention.ts";
-import { daysLate, dueForAsk, MAX_ASKS, overdueButtons, overdueCarousel, startOfThaiToday } from "../_shared/overdue_ask.ts";
+import { daysLate, dueForAsk, MAX_ASKS, MAX_CARDS, overdueButtons, overdueCarousel, startOfThaiToday } from "../_shared/overdue_ask.ts";
 
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -1231,7 +1231,7 @@ async function pushMessages(to: string, messages: any[]): Promise<{ ok: boolean;
   return { ok: false, status: res.status, detail: detail.slice(0, 300) };
 }
 
-async function overdueAsk(onlyTaskId?: string) {
+async function overdueAsk(onlyTaskIds?: string[]) {
   if (await getPushBlocked(supabase)) return; // โควตาหมด ถามไปก็ไม่ถึง รอบหน้าค่อยถาม
   const now = new Date();
   let q = supabase.from("tasks")
@@ -1239,7 +1239,7 @@ async function overdueAsk(onlyTaskId?: string) {
     .in("status", OPEN_TASK_STATUSES).not("owner_user_id", "is", null).not("due_at", "is", null)
     .lt("due_at", startOfThaiToday(now).toISOString()).lt("overdue_ask_count", MAX_ASKS)
     .order("due_at", { ascending: true }).limit(60);
-  if (onlyTaskId) q = q.eq("id", onlyTaskId);
+  if (onlyTaskIds?.length) q = q.in("id", onlyTaskIds);
   const { data: tasks } = await q;
   const todo = (tasks ?? []).filter((t: any) => dueForAsk(t, now));
   if (!todo.length) return;
@@ -1252,65 +1252,61 @@ async function overdueAsk(onlyTaskId?: string) {
   const friend = new Map<string, boolean>();
   const log: any[] = [];
 
+  // 8 ธ.ค. ตั้มเลือกแบบการ์ด: งานของคนเดียวกันที่ส่งไปที่เดียวกันรวมเป็นข้อความเดียว เลื่อนดูทีละการ์ด
+  // งานเดียวใช้กล่องปุ่มธรรมดา เกินสิบงานส่งสิบงานก่อน ที่เหลือไม่นับว่าถามแล้ว รอบเช้าถัดไปถามต่อ
+  const buckets = new Map<string, { to: string; via: string; owner: any; tasks: any[] }>();
   for (const t of todo) {
     const owner = byId.get(t.owner_user_id);
     if (!owner?.is_active || !String(owner.line_user_id).startsWith("U")) continue;
-    const creator = byId.get(t.created_by_user_id);
-    const creatorName = creator && creator.id !== owner.id ? creator.display_name : null;
-    const reask = (t.overdue_ask_count ?? 0) > 0;
-    const buttons = overdueButtons(t, creatorName, reask);
-    const late = daysLate(t.due_at, now);
-
     if (!friend.has(owner.line_user_id)) friend.set(owner.line_user_id, await isFriend(owner.line_user_id));
-    let via = "unreachable";
-    let res: any = { ok: false };
+    let to = "", via = "unreachable";
     if (friend.get(owner.line_user_id)) {
-      via = "dm";
-      res = await pushMessages(owner.line_user_id, [
-        { type: "text", text: `🐱 ${owner.display_name ?? ""} งานนี้เลยกำหนดมา ${late} วันแล้ว ตอนนี้เป็นยังไงบ้าง กดปุ่มข้างล่างได้เลย` },
-        buttons,
-      ]);
+      to = owner.line_user_id; via = "dm";
     } else {
       const g = t.group_id ? gById.get(t.group_id) : null;
-      if (g && g.is_active !== false && g.line_group_id) {
-        via = "group";
-        const intro = lineTextMessage(
-          `🐱 @${owner.display_name} งานนี้เลยกำหนดมา ${late} วันแล้ว ตอนนี้เป็นยังไงบ้าง กดปุ่มข้างล่างได้เลย (เจ้าของงานกดได้คนเดียว)`,
-          g.line_group_id, people,
-        );
-        res = await pushMessages(g.line_group_id, [intro, buttons]);
-      }
+      if (g && g.is_active !== false && g.line_group_id) { to = g.line_group_id; via = "group"; }
+    }
+    const key = via === "unreachable" ? `x:${t.id}` : `${owner.id}:${to}`;
+    if (!buckets.has(key)) buckets.set(key, { to, via, owner, tasks: [] });
+    buckets.get(key)!.tasks.push(t);
+  }
+
+  for (const bk of buckets.values()) {
+    const { owner, via } = bk;
+    const batch = bk.tasks.slice(0, MAX_CARDS);
+    const withCreator = batch.map((t: any) => {
+      const c = byId.get(t.created_by_user_id);
+      return { ...t, creator: c && c.id !== owner.id ? c.display_name : null };
+    });
+    const reask = batch.every((t: any) => (t.overdue_ask_count ?? 0) > 0) ? "ถามอีกรอบนะ " : "";
+    const n = batch.length;
+    const what = n === 1 ? `งานนี้เลยกำหนดมา ${daysLate(batch[0].due_at, now)} วันแล้ว ตอนนี้เป็นยังไงบ้าง กดปุ่มข้างล่างได้เลย`
+      : `มีงานเลยกำหนด ${n} งาน เลื่อนดูทีละการ์ด แล้วกดปุ่มของแต่ละงานได้เลย`;
+    const body = n === 1 ? overdueButtons(withCreator[0], withCreator[0].creator, reask !== "") : overdueCarousel(withCreator, now);
+    let res: any = { ok: false };
+    if (via === "dm") {
+      res = await pushMessages(bk.to, [{ type: "text", text: `🐱 ${reask}${owner.display_name ?? ""} ${what}` }, body]);
+    } else if (via === "group") {
+      const intro = lineTextMessage(`🐱 ${reask}@${owner.display_name} ${what} (เจ้าของงานกดได้คนเดียว)`, bk.to, people);
+      res = await pushMessages(bk.to, [intro, body]);
     }
     if (via === "unreachable" || res.ok) {
       // ทักไม่ถึงก็นับว่าถามแล้ว จะได้ขึ้นในสรุปวันจันทร์ให้ตั้มรู้ ไม่วนพยายามทุกเช้า
-      await supabase.from("tasks").update({
-        overdue_ask_count: (t.overdue_ask_count ?? 0) + 1, overdue_asked_at: now.toISOString(), overdue_asked_via: via,
-      }).eq("id", t.id);
+      for (const t of batch) {
+        await supabase.from("tasks").update({
+          overdue_ask_count: (t.overdue_ask_count ?? 0) + 1, overdue_asked_at: now.toISOString(), overdue_asked_via: via,
+        }).eq("id", t.id);
+      }
     }
-    log.push({ task: t.id, owner: owner.display_name, via, ok: res.ok, ...(res.ok ? {} : { status: res.status, detail: res.detail }) });
+    log.push({
+      tasks: batch.map((t: any) => t.id), owner: owner.display_name, via, ok: res.ok,
+      ...(res.ok ? {} : { status: res.status, detail: res.detail }),
+    });
     if (res.status === 429) break;
   }
   await supabase.from("audit_logs").insert({
-    action: "scheduled_job", tool_name: "overdue_ask", input: onlyTaskId ? { only_task_id: onlyTaskId } : {},
+    action: "scheduled_job", tool_name: "overdue_ask", input: onlyTaskIds?.length ? { only_task_ids: onlyTaskIds } : {},
     result: { asked: log }, status: log.some((l) => l.via !== "unreachable" && !l.ok) ? "ERROR" : "OK",
-  });
-}
-
-// ตัวอย่างแบบการ์ดเลื่อนข้าง ส่งให้เจ้าของงานของงานที่ระบุเท่านั้น ใช้ให้ตั้มดูก่อนตัดสินใจ (8 ธ.ค.)
-async function overduePreview(taskIds: string[]) {
-  const { data: rows } = await supabase.from("tasks")
-    .select("id, title, due_at, owner_user_id, created_by_user_id").in("id", taskIds).order("due_at");
-  if (!rows?.length) return;
-  const { data: owner } = await supabase.from("users").select("line_user_id, display_name")
-    .eq("id", rows[0].owner_user_id).maybeSingle();
-  if (!owner || !String(owner.line_user_id).startsWith("U")) return;
-  const res = await pushMessages(owner.line_user_id, [
-    { type: "text", text: `🐱 ${owner.display_name} มีงานเลยกำหนด ${rows.length} งาน เลื่อนดูทีละการ์ด แล้วกดปุ่มของแต่ละงานได้เลย` },
-    overdueCarousel(rows.map((t: any) => ({ ...t, creator: null })), new Date()),
-  ]);
-  await supabase.from("audit_logs").insert({
-    action: "scheduled_job", tool_name: "overdue_preview", input: { task_ids: taskIds }, result: res,
-    status: res.ok ? "OK" : "ERROR",
   });
 }
 
@@ -1402,11 +1398,9 @@ Deno.serve(async (req: Request) => {
       // ไม่มีรายงานตัวเลขอัตโนมัติ ตั้มย้ำ 8 ธ.ค. ว่าไม่ได้สั่ง ใครอยากได้ทุกเช้าให้สั่งแงวตั้งตัวเตือนแบบ live (กฎ 29.6)
     }
     else if (job === "overdue_ask") {
-      // ใช้ลองกับงานเดียวด้วยมือ (only_task_id) งานจริงรันพร้อม 09:00 ข้างบน
-      await overdueAsk(only_task_id ? String(only_task_id) : undefined);
-    }
-    else if (job === "overdue_preview" && Array.isArray(task_ids)) {
-      await overduePreview(task_ids.map(String).slice(0, 10));
+      // ใช้ลองด้วยมือกับงานที่ระบุ (task_ids) งานจริงรันพร้อม 09:00 ข้างบน ไม่ระบุงานจะไม่ทำอะไร กันยิงทั้งบริษัทโดยไม่ตั้งใจ
+      const ids = Array.isArray(task_ids) ? task_ids.map(String).slice(0, 20) : only_task_id ? [String(only_task_id)] : [];
+      if (ids.length) await overdueAsk(ids);
     }
     else if (job === "due_reminders") {
       await dueReminders();
