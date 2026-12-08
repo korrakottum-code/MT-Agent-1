@@ -15,7 +15,7 @@ import {
 } from "../_shared/line_delivery.ts";
 import { OPEN_TASK_STATUSES, workReportDate } from "../_shared/work.ts";
 import { lineTextMessage, loadPeople } from "../_shared/line_mention.ts";
-import { daysLate, dueForAsk, MAX_ASKS, overdueButtons, startOfThaiToday } from "../_shared/overdue_ask.ts";
+import { daysLate, dueForAsk, MAX_ASKS, overdueButtons, overdueCarousel, startOfThaiToday } from "../_shared/overdue_ask.ts";
 
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -1296,6 +1296,24 @@ async function overdueAsk(onlyTaskId?: string) {
   });
 }
 
+// ตัวอย่างแบบการ์ดเลื่อนข้าง ส่งให้เจ้าของงานของงานที่ระบุเท่านั้น ใช้ให้ตั้มดูก่อนตัดสินใจ (8 ธ.ค.)
+async function overduePreview(taskIds: string[]) {
+  const { data: rows } = await supabase.from("tasks")
+    .select("id, title, due_at, owner_user_id, created_by_user_id").in("id", taskIds).order("due_at");
+  if (!rows?.length) return;
+  const { data: owner } = await supabase.from("users").select("line_user_id, display_name")
+    .eq("id", rows[0].owner_user_id).maybeSingle();
+  if (!owner || !String(owner.line_user_id).startsWith("U")) return;
+  const res = await pushMessages(owner.line_user_id, [
+    { type: "text", text: `🐱 ${owner.display_name} มีงานเลยกำหนด ${rows.length} งาน เลื่อนดูทีละการ์ด แล้วกดปุ่มของแต่ละงานได้เลย` },
+    overdueCarousel(rows.map((t: any) => ({ ...t, creator: null })), new Date()),
+  ]);
+  await supabase.from("audit_logs").insert({
+    action: "scheduled_job", tool_name: "overdue_preview", input: { task_ids: taskIds }, result: res,
+    status: res.ok ? "OK" : "ERROR",
+  });
+}
+
 // วันจันทร์ ส่งตั้ม (ADMIN) ข้อความเดียว เฉพาะงานที่ถามแล้วยังไม่มีใครตอบ
 async function overdueDigest() {
   const { data: rows } = await supabase.from("tasks")
@@ -1369,7 +1387,7 @@ Deno.serve(async (req: Request) => {
     return new Response("unauthorized", { status: 401 });
   }
 
-  const { job, only_task_id } = await req.json().catch(() => ({ job: null, only_task_id: null }));
+  const { job, only_task_id, task_ids } = await req.json().catch(() => ({ job: null, only_task_id: null, task_ids: null }));
   try {
     // 4 ธ.ค. ตั้ม: "สรุปประจำวันไม่มีคนอ่านหรอก ทำเฉพาะที่คนสั่งก็พอ แอบอ่านเงียบ ๆ พอ"
     // ปิดสรุปแชทตอนเย็นกับสรุปรายสัปดาห์ที่แงวโพสต์เองโดยไม่มีใครสั่ง ตัวเตือนที่คนตั้งไว้ยังส่งตามปกติ
@@ -1386,6 +1404,9 @@ Deno.serve(async (req: Request) => {
     else if (job === "overdue_ask") {
       // ใช้ลองกับงานเดียวด้วยมือ (only_task_id) งานจริงรันพร้อม 09:00 ข้างบน
       await overdueAsk(only_task_id ? String(only_task_id) : undefined);
+    }
+    else if (job === "overdue_preview" && Array.isArray(task_ids)) {
+      await overduePreview(task_ids.map(String).slice(0, 10));
     }
     else if (job === "due_reminders") {
       await dueReminders();

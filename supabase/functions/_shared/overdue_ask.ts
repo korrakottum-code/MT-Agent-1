@@ -121,3 +121,28 @@ export function dueForAsk(t: { overdue_ask_count?: number | null; overdue_asked_
   if (!t.overdue_asked_at) return true;
   return now.getTime() - new Date(t.overdue_asked_at).getTime() >= REASK_AFTER_MS;
 }
+
+// งานหลายใบของคนเดียวกันรวมเป็นการ์ดเลื่อนข้าง ข้อความเดียว กินโควตาครั้งเดียว
+// การ์ดไม่มีหัวข้อและรูป ข้อความในการ์ดยาวได้ 120 ตัว ทุกการ์ดต้องมีปุ่มเท่ากัน สูงสุด 10 การ์ด
+export const MAX_CARDS = 10;
+
+export function overdueCarousel(
+  tasks: { id: string; title: string; due_at: string; creator?: string | null }[], now: Date,
+): any {
+  const list = tasks.slice(0, MAX_CARDS);
+  return {
+    type: "template",
+    altText: cut(`งานเลยกำหนด ${list.length} งาน: ${list.map((t) => t.title).join(", ")}`, 400),
+    template: {
+      type: "carousel",
+      columns: list.map((t, i) => {
+        const head = `${i + 1}/${list.length} · เลยมา ${daysLate(t.due_at, now)} วัน\n`;
+        const tail = `\n(กำหนด ${thaiDay(t.due_at)}${t.creator ? ` ${t.creator}สั่ง` : ""})`;
+        return {
+          text: `${head}"${cut(t.title, 120 - [...head].length - [...tail].length - 2)}"${tail}`,
+          actions: overdueButtons(t, null, false).template.actions,
+        };
+      }),
+    },
+  };
+}
