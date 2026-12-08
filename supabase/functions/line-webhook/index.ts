@@ -6022,8 +6022,12 @@ async function runEval(body: string): Promise<Response> {
   const { as_user, message, in_group, model: modelKey, judge, image_url, image_base64, image_mime } = parsed;
   const { spec: evalSpec, error: modelError } = resolveModel(String(modelKey ?? "sonnet").toLowerCase());
   if (!evalSpec) return Response.json({ error: modelError }, { status: 400 });
-  const { data: caller } = await supabase.from("users").select("*")
-    .ilike("display_name", `%${as_user}%`).eq("is_active", true).maybeSingle();
+  // ชื่อตรงตัวก่อน 7 ธ.ค. มี GonThong เข้ากลุ่ม ค้นแบบมีคำนี้อยู่ข้างในเลยได้สองคน ข้อสอบของ Thong หาผู้ใช้ไม่เจอ
+  const { data: exact } = await supabase.from("users").select("*")
+    .eq("display_name", as_user).eq("is_active", true).limit(1);
+  const { data: loose } = exact?.length ? { data: null } : await supabase.from("users").select("*")
+    .ilike("display_name", `%${as_user}%`).eq("is_active", true).limit(2);
+  const caller = exact?.[0] ?? (loose?.length === 1 ? loose[0] : null);
   if (!caller) return Response.json({ error: `ไม่พบผู้ใช้ "${as_user}"` }, { status: 400 });
 
   let group: any = null;
