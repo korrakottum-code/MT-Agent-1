@@ -33,6 +33,7 @@ import { AD_SORTS, adsAdResult, type AdMetricsResponse, formatAdsAdThai } from "
 import { formatRoomThai, mergeRoomStats, roomResult, type RoomStatsResponse, splitRange } from "../_shared/clinic_rooms.ts";
 import { adsBranchResult, type BranchMetricsResponse, formatAdsBranchThai, SORTS as ADS_BRANCH_SORTS } from "../_shared/clinic_ads_branch.ts";
 import { formatTTThai, ttResult, type TTStats } from "../_shared/clinic_tt.ts";
+import { businessWatch, fetchWatchInput, formatWatchThai, type MetricRow } from "../_shared/business_watch.ts";
 
 const CHANNEL_SECRET = Deno.env.get("LINE_CHANNEL_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -1912,6 +1913,75 @@ const TOOLS = [
     },
   },
   {
+    name: "collection_manage",
+    description:
+      "รอบเก็บข้อมูลจากหลายสาขาแบบมีช่อง เช่น 'ให้ทุกสาขาส่งยอดรีวิว Google ภายในศุกร์' หรือแบบฟอร์มแนะนำตัว " +
+      "create = เปิดรอบใหม่ list = ดูรอบที่เปิดอยู่ update = แก้รายชื่อสาขา ช่อง หรือเส้นตาย close = ปิดรอบ " +
+      "เปิดได้เฉพาะ MANAGER ขึ้นไป ADMIN และผู้บริหารสั่งจากแชทส่วนตัวให้ไปเปิดในกลุ่มได้ด้วย in_group " +
+      "ถึงเส้นตายระบบสรุปเข้าแชทนั้นเองว่าใครส่งแล้ว ใครยังขาด ถ้าไม่บอกช่องหรือสาขา ให้ถามก่อน",
+    input_schema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "list", "update", "close"] },
+        name: { type: "string", description: "ชื่อรอบ เช่น ยอดรีวิว Google ธ.ค." },
+        fields: {
+          type: "array",
+          description: "ช่องที่ต้องกรอก ถ้าช่องไหนเป็นตัวเลขที่อยากเทียบย้อนหลัง ใส่ metric เป็นชื่อตัวเลข เช่น รีวิว Google",
+          items: { type: "object", properties: { label: { type: "string" }, metric: { type: "string" } }, required: ["label"] },
+        },
+        units: { type: "array", items: { type: "string" }, description: "รายชื่อสาขาที่ต้องส่ง ไม่ใส่และ all_branches เป็นจริง = ทุกสาขาที่ระบบรู้จัก" },
+        all_branches: { type: "boolean" },
+        due_at: { type: "string", description: "เส้นตาย ISO 8601 พร้อมเขตเวลา +07:00" },
+        in_group: { type: "string", description: "ชื่อกลุ่มที่จะเปิดรอบ ใช้เมื่อสั่งจากแชทส่วนตัว" },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "collection_submit",
+    description:
+      "จดคำตอบของสาขาหนึ่งเข้ารอบเก็บข้อมูลที่เปิดอยู่ในแชทนี้ ใช้ทันทีที่มีคนส่งข้อมูลตามรอบ (ข้อความหรือรูป) " +
+      "ส่งซ้ำคือแก้ของเดิม answers ใช้ชื่อช่องตามรอบ ตัวเลขใส่เป็นตัวเลขล้วน อ่านจากรูปไม่ชัดให้ถามก่อน ห้ามเดา",
+    input_schema: {
+      type: "object",
+      properties: {
+        unit: { type: "string", description: "สาขาที่ส่ง" },
+        answers: { type: "object", description: "{ชื่อช่อง: ค่า}" },
+        collection: { type: "string", description: "ชื่อรอบ ถ้าแชทนี้เปิดไว้หลายรอบ" },
+      },
+      required: ["unit", "answers"],
+    },
+  },
+  {
+    name: "collection_status",
+    description: "ดูว่ารอบเก็บข้อมูลไหน ใครส่งแล้ว ส่งอะไรมา และสาขาไหนยังขาด ใช้ทุกครั้งที่ถามหรือจะตามสาขาที่ยังไม่ส่ง ห้ามนับจากแชทเอง",
+    input_schema: { type: "object", properties: { collection: { type: "string" } } },
+  },
+  {
+    name: "branch_metric_record",
+    description:
+      "เก็บตัวเลขของสาขาที่ส่งมาเอง (มักเป็นรูป) เช่น ยอดรีวิว Google ยอดผู้ติดตาม คะแนนรีวิว ไว้เทียบย้อนหลัง " +
+      "ใช้เมื่อมีคนส่งตัวเลขแบบนี้มานอกรอบเก็บข้อมูล อ่านจากรูปไม่ชัดให้ถามก่อน ห้ามเดา",
+    input_schema: {
+      type: "object",
+      properties: {
+        branch: { type: "string" },
+        metric: { type: "string", description: "ชื่อตัวเลข ใช้ชื่อเดิมทุกครั้ง เช่น รีวิว Google, คะแนนรีวิว Google" },
+        value: { type: "number" },
+        measured_on: { type: "string", description: "วันที่ของตัวเลข YYYY-MM-DD ค.ศ. ถ้าในรูปบอกวันให้ใช้วันนั้น ไม่บอกใช้วันนี้" },
+        source: { type: "string", description: "มาจากไหน เช่น รูปที่รันส่ง" },
+      },
+      required: ["branch", "metric", "value"],
+    },
+  },
+  {
+    name: "business_watch",
+    description:
+      "เฝ้าตัวเลขทุกสาขาในครั้งเดียว: ยอดขาย คิวจอง อัตรามาจริง ค่าแอดต่อคนทัก และตัวเลขที่สาขาส่งมา เทียบ 7 วันล่าสุดกับสัปดาห์ก่อน " +
+      "แล้วบอกเฉพาะสาขาที่ผิดปกติ ใช้เมื่อถามว่าสาขาไหนน่าห่วง ภาพรวมสัปดาห์นี้เป็นยังไง หรือขอเทียบทุกสาขา เฉพาะ ADMIN และผู้บริหาร",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
     name: "branch_contact",
     description:
       "ดูข้อมูลติดต่อของสาขา: ผู้จัดการ วันหยุด ผู้ติดต่อสำรอง เบอร์สาขา ลิงก์แผนที่ " +
@@ -2233,6 +2303,9 @@ const WRITE_TOOLS = new Set([
   "branch_checklist_update",
   "branch_opening_manage",
   "branch_contact_update",
+  "collection_manage",
+  "collection_submit",
+  "branch_metric_record",
 ]);
 
 // ด่านตรวจสิทธิ์ที่ต้องทำงานแม้ในโหมดข้อสอบ
@@ -3920,6 +3993,198 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       };
     }
 
+    // 8 ธ.ค. ตั้มสั่ง: คลังสั่ง "ทุกสาขาส่งข้อมูลนี้มา" บ่อย แงวเคยจดจากความจำ นับผิด และตามซ้ำ
+    // รอบเก็บข้อมูลจึงมีรายชื่อสาขา ช่อง และเส้นตายในตาราง คำตอบลงตาราง ใครขาดนับจากตาราง ไม่ใช่จากแชท
+    case "collection_manage": {
+      const action = String(input.action ?? "list");
+      let chatId = ctx.lineGroupId ?? ctx.caller.line_user_id;
+      let groupId: string | null = ctx.group?.id ?? null;
+      let postedIn: string | null = null;
+      if (input.in_group) {
+        if (!canSeeClinicNumbers(ctx.caller.role)) return { error: "สั่งให้ไปเปิดรอบในกลุ่มอื่นได้เฉพาะ ADMIN และผู้บริหาร" };
+        const { data: gs } = await supabase.from("groups").select("id, line_group_id, group_name, is_active")
+          .ilike("group_name", `%${String(input.in_group).trim()}%`).limit(5);
+        const usable = (gs ?? []).filter((g: any) => g.is_active !== false && /^[CR]/.test(String(g.line_group_id)));
+        if (usable.length !== 1) {
+          return { error: usable.length === 0 ? `ไม่พบกลุ่มที่แงวเปิดใช้อยู่ชื่อ "${input.in_group}"` : `ชื่อกลุ่มตรงหลายกลุ่ม: ${usable.map((g: any) => g.group_name).join(", ")}` };
+        }
+        chatId = usable[0].line_group_id; groupId = usable[0].id; postedIn = usable[0].group_name;
+      }
+      if (action === "list") {
+        const { data } = await supabase.from("collections").select("name, fields, units, due_at, created_at")
+          .eq("chat_id", chatId).eq("active", true).order("created_at");
+        return { collections: data ?? [], note: (data ?? []).length ? undefined : "แชทนี้ยังไม่มีรอบเก็บข้อมูลที่เปิดอยู่" };
+      }
+      if (!canViewOthers(ctx.caller.role)) return { error: "เปิดหรือแก้รอบเก็บข้อมูลได้เฉพาะ MANAGER ขึ้นไป" };
+      const fields = Array.isArray(input.fields)
+        ? input.fields.map((f: any) => typeof f === "string" ? { label: f } : f)
+          .filter((f: any) => f?.label).map((f: any, i: number) => ({
+            key: `f${i + 1}`, label: String(f.label).trim(), ...(f.metric ? { metric: String(f.metric).trim() } : {}),
+          }))
+        : null;
+      let units: string[] | null = Array.isArray(input.units)
+        ? [...new Set(input.units.map((u: string) => String(u).trim().replace(/^สาขา\s*/, "")).filter(Boolean))] as string[]
+        : null;
+      if (!units?.length && input.all_branches === true) {
+        const { data: bc } = await supabase.from("branch_contacts").select("branch");
+        const { data: cc } = await supabase.from("checkin_campaigns").select("units").eq("active", true);
+        const all = new Map<string, string>();
+        for (const b of [...(bc ?? []).map((r: any) => r.branch), ...(cc ?? []).flatMap((r: any) => r.units ?? [])]) {
+          const k = unitKey(b);
+          if (k && !all.has(k)) all.set(k, b);
+        }
+        units = [...all.values()].sort();
+      }
+      let due: string | null | undefined;
+      if (input.due_at) {
+        const d = new Date(String(input.due_at));
+        if (isNaN(d.getTime())) return { error: "due_at ต้องเป็น ISO 8601 เช่น 2026-12-12T18:00:00+07:00" };
+        due = d.toISOString();
+      }
+      if (action === "create") {
+        const name = String(input.name ?? "").trim();
+        if (!name) return { error: "ต้องตั้งชื่อรอบ" };
+        if (!fields?.length) return { error: "ต้องบอกช่องที่ให้สาขากรอกอย่างน้อยหนึ่งช่อง ถามคนสั่งว่าจะเก็บอะไรบ้าง" };
+        if (!units?.length) return { error: "ต้องบอกว่าสาขาไหนต้องส่ง หรือใส่ all_branches เป็นจริงถ้าคนสั่งบอกว่าทุกสาขา" };
+        const { data: dup } = await supabase.from("collections").select("id").eq("chat_id", chatId).eq("active", true).ilike("name", name).maybeSingle();
+        if (dup) return { error: `มีรอบ "${name}" เปิดอยู่แล้วในแชทนั้น ใช้ update ถ้าจะแก้` };
+        const { data, error } = await supabase.from("collections").insert({
+          chat_id: chatId, group_id: groupId, name, fields, units, due_at: due ?? null, created_by_user_id: ctx.caller.id,
+        }).select("name, fields, units, due_at").single();
+        if (error) return { error: error.message };
+        return {
+          created: { ...data, unit_count: units.length }, posted_in_group: postedIn ?? undefined,
+          note: "บอกคนสั่งสั้น ๆ ว่าเปิดรอบแล้ว กี่สาขา ช่องอะไรบ้าง เส้นตายเมื่อไร " +
+            (due ? "ถึงเส้นตายระบบจะสรุปเข้าแชทนั้นเองว่าใครยังขาด " : "ไม่มีเส้นตาย จึงไม่มีสรุปอัตโนมัติ ") +
+            (postedIn ? "แงวยังไม่ได้ประกาศในกลุ่ม ถ้าคนสั่งอยากให้ประกาศ ให้ใช้ create_reminder in_group" : ""),
+        };
+      }
+      const { data: list } = await supabase.from("collections").select("id, name").eq("chat_id", chatId).eq("active", true);
+      const hits = (list ?? []).filter((c: any) => !input.name || unitKey(c.name).includes(unitKey(String(input.name))));
+      if (hits.length !== 1) {
+        return { error: hits.length === 0 ? "ไม่พบรอบที่เปิดอยู่ชื่อนี้ในแชทนั้น" : `ตรงหลายรอบ: ${hits.map((c: any) => c.name).join(", ")} ระบุชื่อ` };
+      }
+      if (action === "close") {
+        await supabase.from("collections").update({ active: false }).eq("id", hits[0].id);
+        return { closed: hits[0].name };
+      }
+      if (action === "update") {
+        const patch: Record<string, unknown> = {};
+        if (fields?.length) patch.fields = fields;
+        if (units?.length) patch.units = units;
+        if (due !== undefined) { patch.due_at = due; patch.due_summary_sent_at = null; }
+        if (!Object.keys(patch).length) return { error: "ไม่มีอะไรให้แก้" };
+        const { data, error } = await supabase.from("collections").update(patch).eq("id", hits[0].id)
+          .select("name, fields, units, due_at").single();
+        if (error) return { error: error.message };
+        return { updated: data };
+      }
+      return { error: `ไม่รู้จัก action ${action}` };
+    }
+
+    case "collection_submit":
+    case "collection_status": {
+      const chatId = ctx.lineGroupId ?? ctx.caller.line_user_id;
+      const { data: list } = await supabase.from("collections").select("id, name, fields, units, due_at")
+        .eq("chat_id", chatId).eq("active", true).order("created_at");
+      let cs = list ?? [];
+      if (input.collection) cs = cs.filter((c: any) => unitKey(c.name).includes(unitKey(String(input.collection))));
+      if (cs.length === 0) return { error: "แชทนี้ไม่มีรอบเก็บข้อมูลที่เปิดอยู่ ถ้ามีคนส่งตัวเลขสาขามา ใช้ branch_metric_record แทน" };
+      if (cs.length > 1) return { error: `แชทนี้เปิดอยู่หลายรอบ ระบุ collection: ${cs.map((c: any) => c.name).join(", ")}` };
+      const c: any = cs[0];
+      if (name === "collection_submit") {
+        const m = matchUnit(String(input.unit ?? ""), c.units ?? []);
+        if (!m.unit) {
+          return { error: m.candidates?.length ? `สาขา "${input.unit}" ตรงหลายชื่อ: ${m.candidates.join(", ")} ถามว่าสาขาไหน`
+            : `สาขา "${input.unit}" ไม่อยู่ในรายชื่อของรอบนี้ ถามให้ชัด หรือให้คนเปิดรอบเพิ่มสาขา` };
+        }
+        const given = (input.answers && typeof input.answers === "object") ? input.answers : {};
+        const answers: Record<string, unknown> = {};
+        const unknown: string[] = [];
+        for (const [k, v] of Object.entries(given)) {
+          const f = (c.fields ?? []).find((f: any) => f.key === k || unitKey(f.label) === unitKey(k) || unitKey(f.label).includes(unitKey(k)));
+          if (f) answers[f.key] = v; else unknown.push(k);
+        }
+        if (!Object.keys(answers).length) {
+          return { error: `ไม่มีช่องไหนตรงกับรอบนี้ ช่องที่มี: ${(c.fields ?? []).map((f: any) => f.label).join(", ")}` };
+        }
+        const { data: old } = await supabase.from("collection_entries").select("answers")
+          .eq("collection_id", c.id).eq("unit", m.unit).maybeSingle();
+        const merged = { ...(old?.answers ?? {}), ...answers };
+        const { error } = await supabase.from("collection_entries").upsert({
+          collection_id: c.id, unit: m.unit, answers: merged,
+          submitted_by_user_id: ctx.caller.id, submitted_by_name: ctx.caller.display_name ?? null,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "collection_id,unit" });
+        if (error) return { error: error.message };
+        // ช่องที่เป็นตัวเลขของสาขา เก็บต่อไว้เทียบย้อนหลังด้วย
+        const today = thaiToday();
+        for (const f of (c.fields ?? []).filter((f: any) => f.metric && answers[f.key] != null)) {
+          const v = Number(String(answers[f.key]).replace(/[,\s]/g, ""));
+          if (Number.isFinite(v)) {
+            await supabase.from("branch_metrics").upsert({
+              branch: m.unit, metric: f.metric, value: v, measured_on: today,
+              source: `รอบ ${c.name}`, recorded_by: ctx.caller.display_name ?? null,
+            }, { onConflict: "branch,metric,measured_on" });
+          }
+        }
+        const { count } = await supabase.from("collection_entries").select("id", { count: "exact", head: true }).eq("collection_id", c.id);
+        const missingFields = (c.fields ?? []).filter((f: any) => merged[f.key] == null || merged[f.key] === "").map((f: any) => f.label);
+        return {
+          saved: { unit: m.unit, answers: Object.fromEntries((c.fields ?? []).map((f: any) => [f.label, merged[f.key] ?? null])) },
+          progress: `${count ?? 0}/${(c.units ?? []).length} สาขา`,
+          ...(missingFields.length ? { still_missing_fields: missingFields } : {}),
+          ...(unknown.length ? { ignored: unknown } : {}),
+          note: "ตอบสั้น: รับข้อมูลสาขานี้แล้ว ส่งแล้วกี่สาขาจากทั้งหมด ถ้ายังขาดช่องไหนให้บอกช่องนั้น ห้ามพิมพ์รายชื่อทุกสาขาซ้ำ",
+        };
+      }
+      const { data: entries } = await supabase.from("collection_entries").select("unit, answers, submitted_by_name, updated_at")
+        .eq("collection_id", c.id);
+      const got = new Set((entries ?? []).map((e: any) => e.unit));
+      return {
+        collection: c.name, due_at: c.due_at, fields: (c.fields ?? []).map((f: any) => f.label),
+        submitted: (entries ?? []).map((e: any) => ({
+          unit: e.unit, by: e.submitted_by_name,
+          answers: Object.fromEntries((c.fields ?? []).map((f: any) => [f.label, e.answers?.[f.key] ?? null])),
+        })),
+        missing: (c.units ?? []).filter((u: string) => !got.has(u)),
+        progress: `${got.size}/${(c.units ?? []).length} สาขา`,
+        note: "ตัวเลขทั้งหมดมาจากตาราง ตอบตามนี้ ห้ามเติมสาขาที่ไม่อยู่ในรายการ",
+      };
+    }
+
+    case "branch_metric_record": {
+      const v = Number(input.value);
+      if (!Number.isFinite(v)) return { error: "value ต้องเป็นตัวเลข" };
+      const metric = String(input.metric ?? "").trim();
+      const branch = String(input.branch ?? "").trim().replace(/^สาขา\s*/, "");
+      if (!metric || !branch) return { error: "ต้องมีชื่อสาขาและชื่อตัวเลข" };
+      const on = input.measured_on ? String(input.measured_on) : thaiToday();
+      if (!isIsoDate(on)) return { error: "measured_on ต้องเป็น YYYY-MM-DD ค.ศ." };
+      // ชื่อตัวเลขต้องคงเดิม ไม่งั้นเทียบย้อนหลังไม่ได้ ถ้ามีชื่อใกล้กันอยู่แล้วให้ใช้ชื่อเดิม
+      const { data: names } = await supabase.from("branch_metrics").select("metric, branch").limit(1000);
+      const sameMetric = [...new Set((names ?? []).map((r: any) => r.metric))].find((m) => unitKey(m) === unitKey(metric));
+      const sameBranch = [...new Set((names ?? []).map((r: any) => r.branch))].find((b) => unitKey(b) === unitKey(branch));
+      const row = { branch: sameBranch ?? branch, metric: sameMetric ?? metric, value: v, measured_on: on,
+        source: input.source ? String(input.source).slice(0, 200) : null, recorded_by: ctx.caller.display_name ?? null };
+      const { error } = await supabase.from("branch_metrics").upsert(row, { onConflict: "branch,metric,measured_on" });
+      if (error) return { error: error.message };
+      const { data: hist } = await supabase.from("branch_metrics").select("value, measured_on")
+        .eq("branch", row.branch).eq("metric", row.metric).lt("measured_on", on).order("measured_on", { ascending: false }).limit(1);
+      return { saved: row, previous: hist?.[0] ?? null,
+        change: hist?.[0] ? v - Number(hist[0].value) : null };
+    }
+
+    case "business_watch": {
+      if (!canSeeClinicNumbers(ctx.caller.role)) return { error: CLINIC_NUMBERS_DENIED };
+      const { data: m } = await supabase.from("branch_metrics").select("branch, metric, value, measured_on")
+        .gte("measured_on", new Date(Date.now() - 120 * 86_400_000).toISOString().slice(0, 10)).limit(2000);
+      const inp = await fetchWatchInput(thaiToday(), (m ?? []).map((r: any) => ({ ...r, value: Number(r.value) })) as MetricRow[], loadSalesFile);
+      const r = businessWatch(inp);
+      if (ctx.lineGroupId) return await sendNumbersPrivately(ctx, formatWatchThai(r, { max: 15 }));
+      return r;
+    }
+
     // 8 ธ.ค. ผู้จัดการแนะนำตัวตามแบบฟอร์มของคลัง ข้อ 2-4 เดิมไม่มีที่เก็บ แงวได้แต่บอกว่าจดแล้วทั้งที่ไม่ได้จด
     case "branch_contact": {
       const { data, error } = await supabase.from("branch_contacts")
@@ -5132,7 +5397,16 @@ const SYSTEM_RULES = `คุณคือ "แงว" (MT Agent) — AI น้อ
 28.1 สถานะมีแค่ยังไม่เสร็จกับเสร็จแล้ว ใครบอกว่ากำลังทำหรือติดปัญหา ไม่ต้องเปลี่ยนสถานะ ตอบรับสั้น ๆ ถ้าติดจนส่งไม่ทัน ให้ถามว่าจะเลื่อนกำหนดส่งไหม
 28.2 ถามว่าใครถืองานอะไรอยู่ ให้ดูจาก find_tasks หรือ get_my_tasks แล้วตอบจากผลเท่านั้น พนักงานดูได้เฉพาะของตัวเอง MANAGER ขึ้นไปดูได้ทุกคน
 28.3 ห้ามให้คะแนน ห้ามจัดอันดับว่าใครขยันกว่า ห้ามฟันธงว่าใครว่าง
-28.4 ถามงานของตัวเองแล้วไม่มีงานค้างจริง ให้ตอบสั้น ๆ ว่าตอนนี้ไม่มีงานค้าง ถ้ามีงาน ให้เรียงงานที่ใกล้กำหนดหรือเลยกำหนดก่อน แล้วปิดท้ายด้วยสิ่งที่ควรทำต่อหนึ่งข้อ ห้ามไล่รายการยาวโดยไม่บอกว่าต้องทำอะไร`;
+28.4 ถามงานของตัวเองแล้วไม่มีงานค้างจริง ให้ตอบสั้น ๆ ว่าตอนนี้ไม่มีงานค้าง ถ้ามีงาน ให้เรียงงานที่ใกล้กำหนดหรือเลยกำหนดก่อน แล้วปิดท้ายด้วยสิ่งที่ควรทำต่อหนึ่งข้อ ห้ามไล่รายการยาวโดยไม่บอกว่าต้องทำอะไร
+
+29. เก็บข้อมูลจากหลายสาขา และตัวเลขของสาขา (8 ธ.ค.)
+29.1 มีคนสั่งให้ "ทุกสาขา" หรือหลายสาขาส่งข้อมูลอะไรมา ให้เปิดรอบด้วย collection_manage create ใส่ช่องที่ต้องกรอก รายชื่อสาขา และเส้นตายถ้ามี
+     ช่องหรือสาขาไม่ชัดให้ถามก่อน ช่องที่เป็นตัวเลขที่อยากเทียบย้อนหลัง ใส่ metric ด้วย
+29.2 แชทที่มีรอบเปิดอยู่ ใครส่งข้อมูลตามรอบมา ต้องเรียก collection_submit ก่อนตอบว่ารับแล้วทุกครั้ง ทั้งข้อความและรูป
+29.3 จะบอกหรือตามว่าสาขาไหนยังไม่ส่ง ต้องเรียก collection_status แล้วใช้รายชื่อ missing ห้ามนับจากแชทหรือความจำ ตามแค่สาขาที่ขาดจริง
+29.4 มีคนส่งตัวเลขของสาขามานอกรอบ เช่น รูปยอดรีวิว Google ยอดผู้ติดตาม ให้เก็บด้วย branch_metric_record ใช้วันที่ในรูปถ้ามี อ่านไม่ชัดให้ถาม
+29.5 ถามว่าสาขาไหนน่าห่วง ภาพรวมสัปดาห์นี้ หรือเทียบทุกสาขา ให้เรียก business_watch แล้วตอบจากผลเท่านั้น
+     ถ้าจะเสนอสาเหตุ ให้บอกว่าเป็นข้อสันนิษฐาน ห้ามพูดเป็นข้อเท็จจริง`;
 
 // ส่วนที่เปลี่ยนทุกครั้ง (เวลา ผู้ใช้ กลุ่ม รายชื่อ) ต้องอยู่หลังจุด cache เสมอ
 function buildContext(ctx: Ctx, roster: any[], groups: any[], orgPersona: string | null, crossChat: string): string {

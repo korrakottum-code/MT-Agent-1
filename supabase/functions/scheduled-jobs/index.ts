@@ -15,6 +15,7 @@ import {
 } from "../_shared/line_delivery.ts";
 import { OPEN_TASK_STATUSES, workReportDate } from "../_shared/work.ts";
 import { lineTextMessage, loadPeople } from "../_shared/line_mention.ts";
+import { businessWatch, fetchWatchInput, formatWatchThai, type MetricRow } from "../_shared/business_watch.ts";
 
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -1175,6 +1176,53 @@ async function dueReminders() {
 // สรุปปิดวันของการเช็กชื่อ ส่งตามเวลาที่แต่ละเรื่องตั้งไว้ วันละครั้ง
 // บอทคู่แข่งรับปากในทุกข้อความว่า "เดี๋ยวสรุปยอดปิดวันให้ตอนเย็น" แล้วไม่เคยส่ง เพราะไม่มีนาฬิกา
 // ของเราส่งด้วย cron ไม่ต้องพึ่งโมเดล และตัวเลขมาจากตารางเช็กชื่อตรง ๆ
+// รอบเก็บข้อมูลที่ถึงเส้นตาย สรุปเข้าแชทนั้นครั้งเดียวว่าใครส่งแล้ว ใครยังขาด
+// คนสั่งเปิดรอบพร้อมเส้นตายคือสั่งให้สรุปแล้ว จึงไม่ขัดกับที่ตั้มไม่อยากให้แงวโพสต์เองโดยไม่มีใครสั่ง
+async function collectionDue() {
+  const now = new Date().toISOString();
+  const { data } = await supabase.from("collections").select("id, chat_id, name, units, due_at")
+    .eq("active", true).not("due_at", "is", null).lte("due_at", now).is("due_summary_sent_at", null);
+  for (const c of data ?? []) {
+    // จองก่อนส่ง กัน cron สองรอบซ้อนแล้วส่งซ้ำ
+    const { data: claimed } = await supabase.from("collections").update({ due_summary_sent_at: now })
+      .eq("id", c.id).is("due_summary_sent_at", null).select("id");
+    if (!claimed?.length) continue;
+    const { data: entries } = await supabase.from("collection_entries").select("unit").eq("collection_id", c.id);
+    const got = new Set((entries ?? []).map((e: any) => e.unit));
+    const missing = (c.units ?? []).filter((u: string) => !got.has(u));
+    const text = `⏰ ครบกำหนดส่ง "${c.name}"\nส่งแล้ว ${got.size}/${(c.units ?? []).length} สาขา` +
+      (missing.length
+        ? `\n\nยังไม่ได้ส่ง ${missing.length} สาขา:\n${missing.map((u: string) => `• ${u}`).join("\n")}\n\nรบกวนส่งด้วยนะคะ 🙏`
+        : "\n\nครบทุกสาขาแล้ว ขอบคุณทุกคนค่า 🎉");
+    const res = await pushToGroup(c.chat_id, text);
+    if (!res.ok) {
+      if (!res.quota) await supabase.from("collections").update({ due_summary_sent_at: null }).eq("id", c.id);
+      continue;
+    }
+    await supabase.from("messages").insert({ line_user_id: "bot", line_group_id: c.chat_id, message_text: text, message_type: "bot" });
+  }
+}
+
+// 8 ธ.ค. ตั้มสั่ง: เฝ้าตัวเลขสาขาแล้วบอกคลังกับตั้มทุกเช้า ส่งให้ ADMIN และ EXECUTIVE ที่ผูก LINE จริง
+// ส่งทุกวันแม้ไม่มีอะไรผิดปกติ จะได้รู้ว่าระบบยังทำงาน ข้อความเดียวต่อคน กินโควตาวันละสองข้อความ
+async function businessWatchMorning() {
+  const { data: m } = await supabase.from("branch_metrics").select("branch, metric, value, measured_on")
+    .gte("measured_on", new Date(Date.now() - 120 * 86_400_000).toISOString().slice(0, 10)).limit(2000);
+  const r = businessWatch(await fetchWatchInput(thaiToday(), (m ?? []).map((x: any) => ({ ...x, value: Number(x.value) })) as MetricRow[]));
+  const text = formatWatchThai(r);
+  const { data: bosses } = await supabase.from("users").select("line_user_id, display_name")
+    .in("role", ["ADMIN", "EXECUTIVE"]).eq("is_active", true).like("line_user_id", "U%");
+  const sent: string[] = [];
+  for (const b of bosses ?? []) {
+    const res = await pushToGroup(b.line_user_id, text);
+    if (res.ok) sent.push(b.display_name ?? b.line_user_id);
+  }
+  await supabase.from("audit_logs").insert({
+    action: "scheduled_job", tool_name: "business_watch", input: {},
+    result: { sent_to: sent, alerts: r.alerts.length, missing_sources: r.missing_sources }, status: sent.length ? "OK" : "ERROR",
+  });
+}
+
 async function checkinSummary() {
   const today = thaiToday();
   const nowHHMM = thaiTimeHHMM();
@@ -1234,6 +1282,8 @@ Deno.serve(async (req: Request) => {
     }
     else if (job === "morning_reminder") {
       if (AUTO_MORNING_ON) await morningReminder();
+      // ใช้ cron 09:00 ตัวเดิม ไม่ต้องเพิ่ม cron รายงานงานค้างยังปิดอยู่ แต่เฝ้าตัวเลขส่งทุกเช้าตามที่ตั้มสั่ง
+      await businessWatchMorning().catch((e) => console.error("business_watch failed:", e));
     }
     else if (job === "due_reminders") {
       await dueReminders();
@@ -1256,7 +1306,11 @@ Deno.serve(async (req: Request) => {
       });
     }
     else if (job === "daily_context") await dailyContext();
-    else if (job === "checkin_summary") await checkinSummary();
+    else if (job === "checkin_summary") {
+      await checkinSummary();
+      // รอบเก็บข้อมูลใช้ cron ห้านาทีตัวเดียวกัน ไม่ต้องเพิ่ม cron ใหม่ พังแยกกัน
+      await collectionDue().catch((e) => console.error("collection_due failed:", e));
+    }
     else return new Response("unknown job", { status: 400 });
     return new Response("OK");
   } catch (e) {

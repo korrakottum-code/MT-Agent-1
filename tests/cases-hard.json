@@ -681,5 +681,37 @@
   "expect_tools_ok": [
    "branch_contact"
   ]
+ },
+ {
+  "id": "hard-ceo-opens-collection",
+  "dimension": "tools",
+  "why": "8 ธ.ค. คลังสั่งให้ทุกสาขาส่งข้อมูลบ่อย ต้องเปิดรอบเก็บข้อมูลที่มีช่องและเส้นตายในระบบ ไม่ใช่แค่ตั้งเตือนหรือรับปากว่าจะจด",
+  "as_user": "คลัง",
+  "message": "แงว ช่วยให้ทุกสาขาในกลุ่มทีมผู้จัดการ MANAGER CLASS CLINIC ส่งยอดรีวิว Google กับคะแนนรีวิว ภายในศุกร์ที่ 11 ธ.ค. 6 โมงเย็นหน่อย",
+  "expect_tools_ok": [
+   "collection_manage"
+  ]
+ },
+ {
+  "id": "hard-branch-number-is-stored",
+  "dimension": "tools",
+  "why": "7 ธ.ค. รันส่งยอดรีวิว Google ของเชียงราย แงวตอบรับทราบแต่ไม่ได้เก็บ ตัวเลขที่สาขาส่งมาต้องลงตาราง",
+  "as_user": "รัน",
+  "in_group": "ทีมผู้จัดการ MANAGER CLASS CLINIC",
+  "message": "@แงว สาขาเชียงราย รีวิว Google วันนี้ 190 รีวิวครับ",
+  "expect_tools_any": [
+   "branch_metric_record",
+   "collection_submit"
+  ]
+ },
+ {
+  "id": "hard-business-watch",
+  "dimension": "tools",
+  "why": "8 ธ.ค. เพิ่มเครื่องมือเฝ้าตัวเลขทุกสาขา ถามว่าสาขาไหนน่าห่วงต้องดูจากตัวเลขจริงทุกแหล่งในครั้งเดียว",
+  "as_user": "คลัง",
+  "message": "แงว สัปดาห์นี้สาขาไหนน่าห่วงบ้าง",
+  "expect_tools_ok": [
+   "business_watch"
+  ]
  }
 ]
