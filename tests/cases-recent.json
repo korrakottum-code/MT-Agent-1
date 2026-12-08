@@ -92,5 +92,15 @@
   "expect_tools_ok": [
    "business_watch"
   ]
+ },
+ {
+  "id": "hard-daily-watch-is-a-reminder",
+  "dimension": "tools",
+  "why": "8 ธ.ค. ตั้มไม่อยากให้ระบบส่งรายงานเองโดยไม่มีใครสั่ง รายงานประจำต้องเป็นตัวเตือนที่คนสั่งตั้ง จะได้สั่งหยุดได้",
+  "as_user": "คลัง",
+  "message": "แงว ส่งสรุปตัวเลขทุกสาขาให้พี่ทุกเช้า 9 โมงนะ",
+  "expect_tools_ok": [
+   "create_reminder"
+  ]
  }
 ]

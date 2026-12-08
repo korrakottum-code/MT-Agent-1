@@ -15,7 +15,6 @@ import {
 } from "../_shared/line_delivery.ts";
 import { OPEN_TASK_STATUSES, workReportDate } from "../_shared/work.ts";
 import { lineTextMessage, loadPeople } from "../_shared/line_mention.ts";
-import { businessWatch, fetchWatchInput, formatWatchThai, type MetricRow } from "../_shared/business_watch.ts";
 
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -1203,26 +1202,6 @@ async function collectionDue() {
   }
 }
 
-// 8 ธ.ค. ตั้มสั่ง: เฝ้าตัวเลขสาขาแล้วบอกคลังกับตั้มทุกเช้า ส่งให้ ADMIN และ EXECUTIVE ที่ผูก LINE จริง
-// ส่งทุกวันแม้ไม่มีอะไรผิดปกติ จะได้รู้ว่าระบบยังทำงาน ข้อความเดียวต่อคน กินโควตาวันละสองข้อความ
-async function businessWatchMorning() {
-  const { data: m } = await supabase.from("branch_metrics").select("branch, metric, value, measured_on")
-    .gte("measured_on", new Date(Date.now() - 120 * 86_400_000).toISOString().slice(0, 10)).limit(2000);
-  const r = businessWatch(await fetchWatchInput(thaiToday(), (m ?? []).map((x: any) => ({ ...x, value: Number(x.value) })) as MetricRow[]));
-  const text = formatWatchThai(r);
-  const { data: bosses } = await supabase.from("users").select("line_user_id, display_name")
-    .in("role", ["ADMIN", "EXECUTIVE"]).eq("is_active", true).like("line_user_id", "U%");
-  const sent: string[] = [];
-  for (const b of bosses ?? []) {
-    const res = await pushToGroup(b.line_user_id, text);
-    if (res.ok) sent.push(b.display_name ?? b.line_user_id);
-  }
-  await supabase.from("audit_logs").insert({
-    action: "scheduled_job", tool_name: "business_watch", input: {},
-    result: { sent_to: sent, alerts: r.alerts.length, missing_sources: r.missing_sources }, status: sent.length ? "OK" : "ERROR",
-  });
-}
-
 async function checkinSummary() {
   const today = thaiToday();
   const nowHHMM = thaiTimeHHMM();
@@ -1282,8 +1261,7 @@ Deno.serve(async (req: Request) => {
     }
     else if (job === "morning_reminder") {
       if (AUTO_MORNING_ON) await morningReminder();
-      // ใช้ cron 09:00 ตัวเดิม ไม่ต้องเพิ่ม cron รายงานงานค้างยังปิดอยู่ แต่เฝ้าตัวเลขส่งทุกเช้าตามที่ตั้มสั่ง
-      await businessWatchMorning().catch((e) => console.error("business_watch failed:", e));
+      // ไม่มีรายงานตัวเลขอัตโนมัติ ตั้มย้ำ 8 ธ.ค. ว่าไม่ได้สั่ง ใครอยากได้ทุกเช้าให้สั่งแงวตั้งตัวเตือนแบบ live (กฎ 29.6)
     }
     else if (job === "due_reminders") {
       await dueReminders();
