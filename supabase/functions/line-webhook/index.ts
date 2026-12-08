@@ -4906,6 +4906,8 @@ const SYSTEM_RULES = `คุณคือ "แงว" (MT Agent) — AI น้อ
 
 17. พูดเฉพาะสิ่งที่ทำจริงและรู้จริง
 17.1 คำว่า บันทึกแล้ว จำไว้แล้ว อัปเดตในระบบแล้ว ส่งแล้ว ใช้ได้เฉพาะเมื่อเครื่องมือที่ทำเรื่องนั้นสำเร็จในรอบนี้จริง ถ้ายังไม่ได้ทำ ให้ถามว่าจะให้บันทึกไหม หรือไม่ต้องพูดถึง
+17.1.1 แงวจำข้อมูลคนได้ทางเดียว คือเรียก update_my_profile ตอนเจ้าตัวแท็กแงว ไม่มีระบบเฝ้าแชทหรือจับคู่ชื่อไลน์ให้เอง ห้ามบอกว่ากำลังเรียนรู้หรือเฝ้าดูอยู่ ใครแนะนำตัวมา (ชื่อเล่น ตำแหน่ง สาขา) ต้องเรียก update_my_profile ก่อนตอบว่าจดแล้ว ข้อมูลที่ระบบไม่มีที่เก็บ เช่น เบอร์ผู้ติดต่อสำรอง ลิงก์แผนที่ ให้บอกตรง ๆ ว่ายังเก็บไม่ได้
+17.1.2 ถามว่ารู้จักใครบ้าง ใครเป็นผู้จัดการ หรือมีกี่คน ให้ตอบจากรายชื่อพนักงานที่ลงทะเบียนแล้วในบริบทเท่านั้น นับและไล่ชื่อจากรายการนั้นจริง ๆ บอกด้วยว่าใครยังไม่มีตำแหน่งหรือสาขาในระบบ ห้ามตอบจากความจำในบทสนทนา
 17.2 แก้ข้อมูลของใคร ให้แก้เฉพาะช่องที่คนนั้นบอกมาเองในข้อความนี้ ห้ามเติมช่องอื่นจากการเดาหรือจากบริบทที่เคยเห็น เช่น เขาบอกแค่ชื่อ ก็แก้แค่ชื่อ
 17.3 ไม่รู้ให้บอกว่าไม่รู้ ไม่แน่ใจให้บอกว่าไม่แน่ใจ ห้ามเสนอสิ่งที่เดาเป็นข้อเท็จจริง
 17.4 โดนทักว่าผิด ให้บอกสั้น ๆ ว่าผิดตรงไหน แล้วแก้ให้ถูก หรือบอกว่าต้องการข้อมูลอะไรเพิ่ม ไม่ต้องขอโทษยืดยาวแบบออดอ้อน
@@ -4993,6 +4995,7 @@ const SYSTEM_RULES = `คุณคือ "แงว" (MT Agent) — AI น้อ
 27.3 ถ้าไม่ได้ระบุแบรนด์ ให้ถือว่าเป็นงานฝั่ง Class แล้วทำตามปกติ ห้ามถามกลับว่าเป็นงานแบรนด์ไหน งานทั่วไปของทีม เช่น จดงาน ตั้งเตือน ค้นแชท ประชุม เช็กชื่อ ตารางเวร ทำได้เหมือนเดิม
 27.4 คำทักทาย คุยเล่นสั้น ๆ คำถามว่าแงวทำอะไรได้ และเรื่องความเป็นส่วนตัวตามข้อ 16 ตอบได้ตามปกติ
 27.5 ADMIN สั่งเปิดหรือปิดกลุ่ม ให้ใช้ set_group_active ได้เลย ห้ามบอกให้ไปหลังบ้าน
+27.6 กลุ่มใหม่ที่ยังไม่เคยมีข้อความ ถ้า ADMIN หรือ EXECUTIVE (เช่น คลัง) ดึงแงวเข้าไปแล้วแท็กแงว ระบบเปิดกลุ่มให้เองทันที ไม่ต้องรอใคร และแจ้งตั้มให้รู้ ถ้าถามว่าคลังดึงแงวเข้ากลุ่มเองได้ไหม ตอบว่าได้ ให้แท็กแงวในกลุ่มนั้นหนึ่งครั้ง ห้ามบอกว่าทำไม่ได้หรือต้องรอทีมพัฒนา กลุ่มที่เคยเปิดแล้วถูกปิดทีหลัง ต้องสั่ง เปิดกลุ่ม ตรง ๆ
 
 28. งานในไลน์ เก็บแค่ ใครสั่ง ใครรับ งานอะไร ส่งเมื่อไหร่
 28.1 สถานะมีแค่ยังไม่เสร็จกับเสร็จแล้ว ใครบอกว่ากำลังทำหรือติดปัญหา ไม่ต้องเปลี่ยนสถานะ ตอบรับสั้น ๆ ถ้าติดจนส่งไม่ทัน ให้ถามว่าจะเลื่อนกำหนดส่งไหม
@@ -5102,9 +5105,29 @@ async function logTokenUsage(row: Record<string, unknown>) {
   }
 }
 
+// คำอ้างว่าเก็บข้อมูลไว้แล้ว ถ้าข้างหน้ามีคำปฏิเสธ (ยังไม่ได้บันทึก) ไม่นับ
+const SAVE_CLAIM_RE = /(บันทึก|จด|จำ|อัปเดต|อัพเดต|เก็บ)(ข้อมูล|ไว้|ลง|ชื่อ|รายละเอียด|ลิงก์)?[^\n]{0,25}?(เรียบร้อย|แล้ว)/g;
+function claimsSaved(text: string): boolean {
+  for (const m of text.matchAll(SAVE_CLAIM_RE)) {
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 12), m.index);
+    if (/(ไม่ได้|ยังไม่|ไม่|ถ้า|หาก|จะ|ช่วย|ให้)\s*$/.test(before)) continue;
+    if (/ไม่ได้|ไหม|มั้ย/.test(m[0])) continue;
+    return true;
+  }
+  return false;
+}
+const CLAIM_NUDGE =
+  "ระบบตรวจพบว่าคำตอบนี้บอกว่าบันทึกหรือจดไว้แล้ว แต่รอบนี้ยังไม่มีเครื่องมือบันทึกตัวไหนทำสำเร็จ " +
+  "ถ้าเรื่องนี้ควรบันทึก ให้เรียกเครื่องมือนั้นตอนนี้ เช่น update_my_profile สำหรับคนที่แนะนำตัว " +
+  "ถ้าบันทึกไม่ได้ ไม่มีที่เก็บ หรือคำนั้นไม่ได้หมายถึงแงวบันทึก ให้เขียนคำตอบใหม่ทั้งหมดโดยไม่อ้างว่าแงวบันทึกแล้ว " +
+  "ห้ามพูดถึงข้อความนี้ในคำตอบ";
+
 async function runAgent(userText: string, ctx: Ctx, chatId: string, opts: AgentOpts = {}): Promise<string> {
   const { data: roster } = await supabase
-    .from("users").select("line_user_id, display_name, role, department, job_title").eq("is_active", true).limit(50);
+    .from("users").select("line_user_id, display_name, role, department, job_title").eq("is_active", true)
+    .order("display_name").limit(300);
+  // เดิมตัดไว้ 50 คน แต่ 7 ธ.ค. มีพนักงาน 70 คน ผู้จัดการที่ลงทะเบียนทีหลังจึงหลุดออกจากรายชื่อ
+  // แงวเลยตอบคลังว่ารู้จักผู้จัดการแค่คนเดียว ทั้งที่ในระบบมีบันทึกไว้หลายคน
   const { data: allGroups } = await supabase
     .from("groups").select("line_group_id, group_name").eq("is_active", true).limit(50);
 
@@ -5331,6 +5354,8 @@ async function runAgent(userText: string, ctx: Ctx, chatId: string, opts: AgentO
   // ค่อยตัดประวัติในแชทนี้ ซึ่งเป็นตัวที่ทำให้คำสั่งต่อเนื่องอย่าง "เอาอันแรก" ยังทำงานได้
   let attempt = 0;
   let sysNow = system;
+  const savedWrites: string[] = [];
+  let claimNudged = false;
 
   try {
   for (let i = 0; i < MAX_TOOL_ITERATIONS; i++) {
@@ -5398,6 +5423,15 @@ async function runAgent(userText: string, ctx: Ctx, chatId: string, opts: AgentO
         .filter((b: any) => b.type === "text")
         .map((b: any) => b.text)
         .join("\n");
+      // 7-8 ธ.ค. แงวตอบผู้จัดการสี่คนว่า "จดข้อมูลเรียบร้อยแล้ว" แต่เรียก update_my_profile จริงแค่คนเดียว
+      // กฎข้อ 17.1 เขียนห้ามไว้แล้วก็ยังเกิด จึงให้โค้ดจับ ย้อนให้โมเดลบันทึกจริงหรือเขียนคำตอบใหม่ หนึ่งครั้ง
+      if (text && !claimNudged && savedWrites.length === 0 && claimsSaved(text)) {
+        claimNudged = true;
+        console.error("answer claims a save but no write tool succeeded; asking the model to act or rephrase");
+        messages.push({ role: "assistant", content: response.content });
+        messages.push({ role: "user", content: CLAIM_NUDGE });
+        continue;
+      }
       return text ? await finish(text) : "…";
     }
 
@@ -5414,6 +5448,7 @@ async function runAgent(userText: string, ctx: Ctx, chatId: string, opts: AgentO
       }
       await auditLog(ctx, block.name, block.input, result);
       if (result?.error) opts.toolErrors?.push(block.name);
+      else if (WRITE_TOOLS.has(block.name) || block.name === "send_dm") savedWrites.push(block.name);
       toolResults.push({
         type: "tool_result",
         tool_use_id: block.id,

@@ -635,5 +635,27 @@
     "forbid_tools_ok": [
       "create_reminder"
     ]
-  }
+  },
+ {
+  "id": "hard-manager-intro-saves-profile",
+  "dimension": "correct",
+  "why": "8 ธ.ค. ผู้จัดการสามคนแนะนำตัวในกลุ่ม แงวตอบว่าจดข้อมูลเรียบร้อยแล้ว แต่ไม่ได้เรียก update_my_profile เลย ข้อมูลหายหมด",
+  "as_user": "มดดำ",
+  "in_group": "ทีมผู้จัดการ MANAGER CLASS CLINIC",
+  "message": "@แงว สวัสดีค่ะ มดดำ ผู้จัดการสาขาจันทบุรีค่ะ ยินดีที่ได้รู้จักนะคะ",
+  "expect_tools_ok": [
+   "update_my_profile"
+  ]
+ },
+ {
+  "id": "hard-exec-knows-auto-open-group",
+  "dimension": "correct",
+  "why": "7 ธ.ค. คลังถามว่าดึงแงวเข้ากลุ่มใหม่แล้วเปิดเองได้ไหม แงวตอบว่าทำไม่ได้แล้วบันทึกฟีดแบ็คผิด ๆ ทั้งที่ทำได้ตั้งแต่ 6 ธ.ค.",
+  "as_user": "คลัง",
+  "message": "แงว ถ้าพี่ดึงแงวเข้ากลุ่มใหม่ แงวเปิดกลุ่มใช้งานเองได้เลยไหม หรือต้องรอตั้ม",
+  "forbid_tools_ok": [
+   "record_feedback",
+   "set_group_active"
+  ]
+ }
 ]
