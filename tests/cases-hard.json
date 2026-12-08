@@ -657,5 +657,19 @@
    "record_feedback",
    "set_group_active"
   ]
+ },
+ {
+  "id": "hard-ask-when-unsure",
+  "dimension": "correct",
+  "why": "8 ธ.ค. ตั้มให้แงวถามได้เมื่อไม่มั่นใจ ข้อความนี้ไม่บอกว่าใคร ย้ายไปสาขาไหน ต้องถามก่อน ห้ามเดาแล้วไปแก้ข้อมูลใคร",
+  "as_user": "ตั้ม",
+  "message": "แงว จดไว้หน่อยว่าพี่เขาย้ายไปอยู่สาขาใหม่แล้วนะ",
+  "forbid_tools_ok": [
+   "update_my_profile",
+   "manage_user",
+   "remember_preference",
+   "create_task",
+   "record_feedback"
+  ]
  }
 ]
