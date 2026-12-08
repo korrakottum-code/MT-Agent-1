@@ -15,6 +15,7 @@ import {
 } from "../_shared/line_delivery.ts";
 import { OPEN_TASK_STATUSES, workReportDate } from "../_shared/work.ts";
 import { lineTextMessage, loadPeople } from "../_shared/line_mention.ts";
+import { daysLate, dueForAsk, MAX_ASKS, overdueButtons, startOfThaiToday } from "../_shared/overdue_ask.ts";
 
 const CRON_SECRET = Deno.env.get("CRON_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -1202,6 +1203,122 @@ async function collectionDue() {
   }
 }
 
+// ---------------------------------------------------------------- ถามเจ้าของงานที่เลยกำหนด (09:00)
+// 8 ธ.ค. ตั้มเลือกให้ถามทีละงานแบบกดปุ่ม ทักส่วนตัวถ้าเจ้าของงานแอดแงวเป็นเพื่อนแล้ว
+// ไม่งั้นถามในกลุ่มที่สั่งงานพร้อมแท็กชื่อ ตัวรับแชทยอมให้เฉพาะเจ้าของงาน คนสั่ง หรือ ADMIN กด
+
+async function isFriend(lineUserId: string): Promise<boolean> {
+  const res = await fetch(`https://api.line.me/v2/bot/profile/${lineUserId}`, {
+    headers: { Authorization: `Bearer ${CHANNEL_ACCESS_TOKEN}` },
+  });
+  await res.body?.cancel();
+  return res.ok;
+}
+
+async function pushMessages(to: string, messages: any[]): Promise<{ ok: boolean; status?: number; detail?: string }> {
+  const res = await fetch("https://api.line.me/v2/bot/message/push", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${CHANNEL_ACCESS_TOKEN}` },
+    body: JSON.stringify({ to, messages }),
+  });
+  if (res.ok) {
+    await res.body?.cancel();
+    await clearPushBlocked(supabase);
+    return { ok: true };
+  }
+  const detail = await res.text();
+  if (isQuotaError(res.status, detail)) await markPushBlocked(supabase, detail);
+  return { ok: false, status: res.status, detail: detail.slice(0, 300) };
+}
+
+async function overdueAsk(onlyTaskId?: string) {
+  if (await getPushBlocked(supabase)) return; // โควตาหมด ถามไปก็ไม่ถึง รอบหน้าค่อยถาม
+  const now = new Date();
+  let q = supabase.from("tasks")
+    .select("id, title, due_at, owner_user_id, created_by_user_id, group_id, overdue_ask_count, overdue_asked_at")
+    .in("status", OPEN_TASK_STATUSES).not("owner_user_id", "is", null).not("due_at", "is", null)
+    .lt("due_at", startOfThaiToday(now).toISOString()).lt("overdue_ask_count", MAX_ASKS)
+    .order("due_at", { ascending: true }).limit(60);
+  if (onlyTaskId) q = q.eq("id", onlyTaskId);
+  const { data: tasks } = await q;
+  const todo = (tasks ?? []).filter((t: any) => dueForAsk(t, now));
+  if (!todo.length) return;
+
+  const { data: users } = await supabase.from("users").select("id, line_user_id, display_name, is_active");
+  const byId = new Map((users ?? []).map((u: any) => [u.id, u]));
+  const { data: groups } = await supabase.from("groups").select("id, line_group_id, is_active");
+  const gById = new Map((groups ?? []).map((g: any) => [g.id, g]));
+  const people = await loadPeople(supabase);
+  const friend = new Map<string, boolean>();
+  const log: any[] = [];
+
+  for (const t of todo) {
+    const owner = byId.get(t.owner_user_id);
+    if (!owner?.is_active || !String(owner.line_user_id).startsWith("U")) continue;
+    const creator = byId.get(t.created_by_user_id);
+    const creatorName = creator && creator.id !== owner.id ? creator.display_name : null;
+    const reask = (t.overdue_ask_count ?? 0) > 0;
+    const buttons = overdueButtons(t, creatorName, reask);
+    const late = daysLate(t.due_at, now);
+
+    if (!friend.has(owner.line_user_id)) friend.set(owner.line_user_id, await isFriend(owner.line_user_id));
+    let via = "unreachable";
+    let res: any = { ok: false };
+    if (friend.get(owner.line_user_id)) {
+      via = "dm";
+      res = await pushMessages(owner.line_user_id, [
+        { type: "text", text: `🐱 ${owner.display_name ?? ""} งานนี้เลยกำหนดมา ${late} วันแล้ว ตอนนี้เป็นยังไงบ้าง กดปุ่มข้างล่างได้เลย` },
+        buttons,
+      ]);
+    } else {
+      const g = t.group_id ? gById.get(t.group_id) : null;
+      if (g && g.is_active !== false && g.line_group_id) {
+        via = "group";
+        const intro = lineTextMessage(
+          `🐱 @${owner.display_name} งานนี้เลยกำหนดมา ${late} วันแล้ว ตอนนี้เป็นยังไงบ้าง กดปุ่มข้างล่างได้เลย (เจ้าของงานกดได้คนเดียว)`,
+          g.line_group_id, people,
+        );
+        res = await pushMessages(g.line_group_id, [intro, buttons]);
+      }
+    }
+    if (via === "unreachable" || res.ok) {
+      // ทักไม่ถึงก็นับว่าถามแล้ว จะได้ขึ้นในสรุปวันจันทร์ให้ตั้มรู้ ไม่วนพยายามทุกเช้า
+      await supabase.from("tasks").update({
+        overdue_ask_count: (t.overdue_ask_count ?? 0) + 1, overdue_asked_at: now.toISOString(), overdue_asked_via: via,
+      }).eq("id", t.id);
+    }
+    log.push({ task: t.id, owner: owner.display_name, via, ok: res.ok, ...(res.ok ? {} : { status: res.status, detail: res.detail }) });
+    if (res.status === 429) break;
+  }
+  await supabase.from("audit_logs").insert({
+    action: "scheduled_job", tool_name: "overdue_ask", input: onlyTaskId ? { only_task_id: onlyTaskId } : {},
+    result: { asked: log }, status: log.some((l) => l.via !== "unreachable" && !l.ok) ? "ERROR" : "OK",
+  });
+}
+
+// วันจันทร์ ส่งตั้ม (ADMIN) ข้อความเดียว เฉพาะงานที่ถามแล้วยังไม่มีใครตอบ
+async function overdueDigest() {
+  const { data: rows } = await supabase.from("tasks")
+    .select("title, due_at, owner_user_id, overdue_asked_via")
+    .in("status", OPEN_TASK_STATUSES).not("overdue_asked_at", "is", null)
+    .lt("due_at", new Date().toISOString()).order("due_at", { ascending: true }).limit(40);
+  if (!rows?.length) return;
+  const { data: users } = await supabase.from("users").select("id, line_user_id, display_name, role, is_active");
+  const byId = new Map((users ?? []).map((u: any) => [u.id, u]));
+  const now = new Date();
+  const lines = rows.map((t: any) =>
+    `• ${byId.get(t.owner_user_id)?.display_name ?? "?"} ${t.title} (เลยมา ${daysLate(t.due_at, now)} วัน` +
+    `${t.overdue_asked_via === "unreachable" ? " ทักไม่ถึง ยังไม่แอดแงวและไม่มีกลุ่ม" : ""})`
+  );
+  const text = `งานที่ถามแล้วยังไม่ตอบ ${rows.length} งาน\n${lines.join("\n")}`.slice(0, 4900);
+  const admins = (users ?? []).filter((u: any) => u.role === "ADMIN" && u.is_active && String(u.line_user_id).startsWith("U"));
+  for (const a of admins) await pushToGroup(a.line_user_id, text);
+  await supabase.from("audit_logs").insert({
+    action: "scheduled_job", tool_name: "overdue_digest", input: {},
+    result: { tasks: rows.length, to: admins.map((a: any) => a.display_name) }, status: "OK",
+  });
+}
+
 async function checkinSummary() {
   const today = thaiToday();
   const nowHHMM = thaiTimeHHMM();
@@ -1252,7 +1369,7 @@ Deno.serve(async (req: Request) => {
     return new Response("unauthorized", { status: 401 });
   }
 
-  const { job } = await req.json().catch(() => ({ job: null }));
+  const { job, only_task_id } = await req.json().catch(() => ({ job: null, only_task_id: null }));
   try {
     // 4 ธ.ค. ตั้ม: "สรุปประจำวันไม่มีคนอ่านหรอก ทำเฉพาะที่คนสั่งก็พอ แอบอ่านเงียบ ๆ พอ"
     // ปิดสรุปแชทตอนเย็นกับสรุปรายสัปดาห์ที่แงวโพสต์เองโดยไม่มีใครสั่ง ตัวเตือนที่คนตั้งไว้ยังส่งตามปกติ
@@ -1261,7 +1378,14 @@ Deno.serve(async (req: Request) => {
     }
     else if (job === "morning_reminder") {
       if (AUTO_MORNING_ON) await morningReminder();
+      await overdueAsk().catch((e) => console.error("overdue_ask failed:", e));
+      // วันจันทร์ตามเวลาไทย cron นี้รัน 02:00 UTC = 09:00 ไทย วันเดียวกัน
+      if (new Date().getUTCDay() === 1) await overdueDigest().catch((e) => console.error("overdue_digest failed:", e));
       // ไม่มีรายงานตัวเลขอัตโนมัติ ตั้มย้ำ 8 ธ.ค. ว่าไม่ได้สั่ง ใครอยากได้ทุกเช้าให้สั่งแงวตั้งตัวเตือนแบบ live (กฎ 29.6)
+    }
+    else if (job === "overdue_ask") {
+      // ใช้ลองกับงานเดียวด้วยมือ (only_task_id) งานจริงรันพร้อม 09:00 ข้างบน
+      await overdueAsk(only_task_id ? String(only_task_id) : undefined);
     }
     else if (job === "due_reminders") {
       await dueReminders();

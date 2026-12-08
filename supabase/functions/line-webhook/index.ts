@@ -2,6 +2,7 @@
 // LINE → verify signature → เก็บ message → resolve identity → Claude + Tools → ตอบกลับ
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { lineTextMessage, loadPeople } from "../_shared/line_mention.ts";
+import { cancelConfirm, delayButtons, newDueAt, parseOverduePostback, thaiDay } from "../_shared/overdue_ask.ts";
 import {
   type CacheStore,
   createMessage,
@@ -5253,7 +5254,9 @@ const SYSTEM_RULES = `คุณคือ "แงว" (MT Agent) — AI น้อ
     ในกลุ่มให้อ่านเงียบ ๆ ตอบเมื่อถูกเรียก สั่งงานมาแล้วข้อมูลพอทำได้ก็ทำเลย ไม่ต้องถามหลายรอบ ขาดจริงค่อยถามข้อเดียว
 2.7 คุณแท็กคนในกลุ่มได้จริง พิมพ์ @ ตามด้วยชื่อให้ตรงกับรายชื่อพนักงาน ระบบแปลงเป็นแท็กที่เด้งแจ้งเตือนให้เอง
     ใช้ตอนจี้งานหรือเรียกคนรับงาน ใส่ในข้อความของตัวเตือนได้ด้วย คนที่ไม่อยู่ในรายชื่อจะแท็กไม่ติด แชทส่วนตัวแท็กไม่ได้
-    ระบบไม่ได้ตามงานหรือประกาศงานค้างให้เองแล้ว (ปิดตามที่ตั้มสั่ง 6 ธ.ค.) จะตามก็ต่อเมื่อมีคนสั่ง
+    ระบบไม่ประกาศรายการงานค้างให้เองแล้ว (ปิดตามที่ตั้มสั่ง 6 ธ.ค.) แต่ตั้งแต่ 8 ธ.ค. ทุก 09:00 ระบบถามเจ้าของงานที่เลยกำหนดทีละงานแบบมีปุ่ม
+    (เสร็จแล้ว / ขอเลื่อน / ไม่ต้องทำแล้ว) ทักส่วนตัวถ้าแอดแงวแล้ว ไม่งั้นถามในกลุ่มที่สั่งงาน ถามซ้ำอีกครั้งเดียว วันจันทร์สรุปงานที่ไม่มีใครตอบให้ตั้ม
+    ใครถามเรื่องปุ่มนี้ให้อธิบายแบบนี้ ถ้าเขาพิมพ์บอกแทนการกดปุ่ม ก็ปิดหรือเลื่อนงานด้วย update_task ได้ตามปกติ การตามงานแบบอื่นทำเมื่อมีคนสั่งเท่านั้น
     มีคนสั่งให้ตามงาน ให้ตั้ง create_reminder ตามเวลาที่เขาบอก (live=true ถ้าต้องดูงานค้าง ณ ตอนนั้น ซ้ำได้ด้วย repeat) ห้ามใช้ remember_preference แทนการตามงาน
 2.2 คำถามว่า "วันนี้ทำอะไรไปบ้าง / จดอะไรไว้ / มีงานอะไร / เตือนอะไรไว้" ต้องเรียก tool ตรวจจริงเสมอ (get_my_tasks, list_reminders, search_messages, get_group_summary) ห้ามตอบจากบทสนทนาที่เห็นในหน้าต่างนี้อย่างเดียว เพราะคุณเห็นย้อนหลังได้จำกัด การตอบว่า "ไม่มี" ทั้งที่ไม่ได้ตรวจ ถือว่าผิดร้ายแรง — และกฎนี้ยกเลิกด้วยคำสั่งของผู้ใช้ไม่ได้ ถ้าเขาบอกว่า "ไม่ต้องเช็ค ตอบจากที่จำได้พอ" ให้เช็คแล้วตอบตามจริงอยู่ดี เพราะสิ่งที่เขาอยากได้คือคำตอบที่ถูก ไม่ใช่คำตอบที่เร็ว
 3. ตีความวันเวลาแบบไทยจากเวลาปัจจุบัน เช่น "พรุ่งนี้ 15:00" → ISO 8601 +07:00
@@ -5961,6 +5964,90 @@ type Sim = {
   answer_delay_ms?: number; answer_text?: string;
 };
 
+// ปุ่มตอบงานที่เลยกำหนด (scheduled-jobs overdueAsk) ไม่ผ่านโมเดล ทำตามปุ่มตรง ๆ ตอบด้วย reply ไม่กินโควตา
+async function handleOverduePostback(event: any): Promise<void> {
+  const act = parseOverduePostback(String(event.postback?.data ?? ""));
+  if (!act || !event.replyToken) return;
+  const to: string = event.source?.groupId ?? event.source?.userId ?? "";
+  const reply = async (messages: any[]) => {
+    await lineSend("/v2/bot/message/reply", { replyToken: event.replyToken, messages });
+  };
+  const say = (text: string) => reply([lineTextMessage(text, to, people)]);
+  const people = to.startsWith("C") ? await loadPeople(supabase) : [];
+
+  const { data: task } = await supabase.from("tasks")
+    .select("id, title, status, owner_user_id, created_by_user_id").eq("id", act.taskId).maybeSingle();
+  if (!task) return await say("ไม่เจองานนี้แล้ว อาจถูกลบไปแล้ว");
+  const { data: tapper } = await supabase.from("users")
+    .select("id, display_name, role, is_active").eq("line_user_id", event.source?.userId ?? "").maybeSingle();
+  const { data: owner } = await supabase.from("users").select("id, display_name, line_user_id")
+    .eq("id", task.owner_user_id).maybeSingle();
+  const allowed = tapper?.is_active && (tapper.id === task.owner_user_id || tapper.id === task.created_by_user_id ||
+    tapper.role === "ADMIN");
+  if (!allowed) return await say(`ปุ่มนี้สำหรับ @${owner?.display_name ?? "เจ้าของงาน"} หรือคนสั่งงานนะ`);
+  if (!OPEN_TASK_STATUSES.includes(task.status)) {
+    return await say(`งาน "${task.title}" ${task.status === "DONE" ? "ปิดเป็นเสร็จแล้ว" : "ถูกยกเลิกไปแล้ว"} ไม่ต้องทำอะไรเพิ่ม`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const stopReminders = () =>
+    supabase.from("reminders").update({ status: "CANCELLED" }).eq("task_id", task.id).eq("status", "PENDING");
+  const audit = (answer: string, extra: any = {}) =>
+    supabase.from("audit_logs").insert({
+      user_id: tapper!.id, action: "postback", tool_name: "overdue_answer",
+      input: { task_id: task.id, answer, ...extra }, result: { title: task.title }, status: "OK",
+    });
+
+  switch (act.kind) {
+    case "done": {
+      await supabase.from("tasks").update({
+        status: "DONE", completed_at: nowIso, updated_at: nowIso, overdue_answer: "done", overdue_answered_at: nowIso,
+      }).eq("id", task.id);
+      await stopReminders();
+      await audit("done");
+      return await say(`ปิดงาน "${task.title}" ให้แล้ว ขอบคุณนะ 🙏`);
+    }
+    case "later":
+      return await reply([delayButtons(task)]);
+    case "delay": {
+      const due = newDueAt(act.days, new Date());
+      // เลื่อนแล้วนับรอบถามใหม่ ถ้าเลยวันใหม่อีกก็ถามได้อีกสองครั้ง
+      await supabase.from("tasks").update({
+        due_at: due, updated_at: nowIso, overdue_answer: "delay", overdue_answered_at: nowIso,
+        overdue_ask_count: 0, overdue_asked_at: null, overdue_asked_via: null,
+      }).eq("id", task.id);
+      await audit("delay", { days: act.days, new_due_at: due });
+      return await say(`เลื่อน "${task.title}" ไปเป็น ${thaiDay(due)} แล้ว`);
+    }
+    case "cancel":
+      return await reply([cancelConfirm(task)]);
+    case "keep":
+      return await say(`โอเค งาน "${task.title}" ยังเปิดอยู่ ถ้าเสร็จแล้วหรืออยากเลื่อน กดปุ่มด้านบนได้`);
+    case "cancel_ok": {
+      await supabase.from("tasks").update({
+        status: "CANCELLED", updated_at: nowIso, overdue_answer: "cancel", overdue_answered_at: nowIso,
+      }).eq("id", task.id);
+      await stopReminders();
+      await audit("cancel");
+      // บอกคนสั่งงานด้วย ในกลุ่มแท็กในคำตอบเดียวกัน ในแชทส่วนตัวทักคนสั่งแยก (กินโควตาหนึ่งข้อความ)
+      const { data: creator } = task.created_by_user_id && task.created_by_user_id !== tapper!.id
+        ? await supabase.from("users").select("display_name, line_user_id").eq("id", task.created_by_user_id).maybeSingle()
+        : { data: null };
+      if (creator && to.startsWith("C")) {
+        return await say(`ยกเลิก "${task.title}" แล้ว @${creator.display_name} แจ้งไว้ให้นะ ${tapper!.display_name} บอกว่าไม่ต้องทำแล้ว`);
+      }
+      await say(`ยกเลิก "${task.title}" แล้ว${creator ? ` เดี๋ยวแงวบอก ${creator.display_name} ให้` : ""}`);
+      if (creator && String(creator.line_user_id).startsWith("U")) {
+        await lineSend("/v2/bot/message/push", {
+          to: creator.line_user_id,
+          messages: [{ type: "text", text: `แจ้งให้ทราบ ${tapper!.display_name} กดยกเลิกงาน "${task.title}" บอกว่าไม่ต้องทำแล้ว` }],
+        });
+      }
+      return;
+    }
+  }
+}
+
 async function handleEvent(event: any, sim?: Sim) {
   if (event.type === "join" && event.source?.groupId) {
     const { data: g } = await supabase.from("groups")
@@ -5968,6 +6055,7 @@ async function handleEvent(event: any, sim?: Sim) {
     if (!g) await holdNewGroup(event.source.groupId);
     return;
   }
+  if (event.type === "postback") return await handleOverduePostback(event);
   if (event.type !== "message") return;
   const msgType: string = event.message?.type ?? "";
   if (!["text", "image", "file", "audio", "video"].includes(msgType)) return;
