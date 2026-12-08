@@ -4093,6 +4093,7 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       if (cs.length === 0) return { error: "แชทนี้ไม่มีรอบเก็บข้อมูลที่เปิดอยู่ ถ้ามีคนส่งตัวเลขสาขามา ใช้ branch_metric_record แทน" };
       if (cs.length > 1) return { error: `แชทนี้เปิดอยู่หลายรอบ ระบุ collection: ${cs.map((c: any) => c.name).join(", ")}` };
       const c: any = cs[0];
+      const unsettled = name === "collection_status" ? await settleRecentReports(ctx) : 0;
       if (name === "collection_submit") {
         const m = matchUnit(String(input.unit ?? ""), c.units ?? []);
         if (!m.unit) {
@@ -4151,6 +4152,7 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
         missing: (c.units ?? []).filter((u: string) => !got.has(u)),
         progress: `${got.size}/${(c.units ?? []).length} สาขา`,
         note: "ตัวเลขทั้งหมดมาจากตาราง ตอบตามนี้ ห้ามเติมสาขาที่ไม่อยู่ในรายการ",
+        ...(unsettled ? { still_recording: `มี ${unsettled} ข้อความที่เพิ่งแท็กแงวเข้ามายังบันทึกไม่เสร็จ บอกด้วยว่าตัวเลขอาจขยับอีกนิด` } : {}),
       };
     }
 
@@ -5042,6 +5044,7 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
 
     case "checkin_status": {
       const chatId = ctx.lineGroupId ?? ctx.caller.line_user_id;
+      const unsettled = await settleRecentReports(ctx);
       const date = input.date ? String(input.date) : thaiToday();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: "date ต้องเป็น YYYY-MM-DD" };
       let list: Campaign[] = [];
@@ -5085,7 +5088,10 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
         }
         out.push(item);
       }
-      return { statuses: out, note: "ตัวเลขทั้งหมดมาจากตารางเช็กชื่อจริง ตอบตามนี้ ห้ามเติมสาขาที่ไม่อยู่ในรายการ" };
+      return {
+        statuses: out, note: "ตัวเลขทั้งหมดมาจากตารางเช็กชื่อจริง ตอบตามนี้ ห้ามเติมสาขาที่ไม่อยู่ในรายการ",
+        ...(unsettled ? { still_recording: `มี ${unsettled} ข้อความที่เพิ่งแท็กแงวเข้ามายังบันทึกไม่เสร็จ บอกด้วยว่าตัวเลขอาจขยับอีกนิด` } : {}),
+      };
     }
 
     case "checkin_undo": {
@@ -5939,6 +5945,32 @@ function mentionsBot(message: any): boolean {
 }
 
 // เอ่ยชื่อบอทโดยไม่แท็ก → ให้โมเดลอ่านบริบทแล้วตัดสินใจเองว่าควรตอบไหม
+// 8 ธ.ค. 17:15 คลังถามว่าเหลือสาขาไหน พร้อมกับที่สองสาขาแท็กแงวแจ้งว่าลงแล้ว
+// แต่ละข้อความคิดแยกกันพร้อมกัน ข้อความของคลังอ่านตารางก่อนอีกสองข้อความบันทึกเสร็จ 14 วินาที
+// เลยตอบว่าศรีสะเกษยังขาด ทั้งที่แจ้งมาก่อนแล้ว ก่อนนับจึงรอข้อความที่คนอื่นเพิ่งแท็กแงวในกลุ่มนี้ให้บันทึกเสร็จก่อน
+// รอเฉพาะข้อความที่อายุไม่เกิน 25 วินาทีและยังไม่มีการบันทึกจากคนนั้นหลังข้อความ รอรวมไม่เกิน 15 วินาที (รอฐานข้อมูลไม่กินเวลาประมวลผล)
+const REPORT_TOOLS = ["checkin_record", "collection_submit", "branch_metric_record"];
+async function settleRecentReports(ctx: Ctx): Promise<number> {
+  if (!ctx.lineGroupId || ctx.dryRun) return 0;
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    const since = new Date(Date.now() - 25_000).toISOString();
+    const { data: msgs } = await supabase.from("messages").select("line_user_id, message_text, created_at")
+      .eq("line_group_id", ctx.lineGroupId).gte("created_at", since)
+      .neq("line_user_id", "bot").neq("line_user_id", ctx.caller.line_user_id);
+    const pending: any[] = [];
+    for (const m of (msgs ?? []).filter((m: any) => isNameMention(String(m.message_text ?? "")))) {
+      const { data: u } = await supabase.from("users").select("id").eq("line_user_id", m.line_user_id).maybeSingle();
+      if (!u) continue;
+      const { count } = await supabase.from("audit_logs").select("id", { count: "exact", head: true })
+        .eq("user_id", u.id).in("tool_name", REPORT_TOOLS).eq("status", "OK").gt("created_at", m.created_at);
+      if (!count) pending.push(m);
+    }
+    if (!pending.length || Date.now() >= deadline) return pending.length;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
 function isNameMention(text: string): boolean {
   return /(แงว|เอ็มที|mt\s?agent)/i.test(text);
 }
