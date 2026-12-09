@@ -138,7 +138,15 @@ export function salesQuery(f: SalesFile, input: SalesInput): SalesResult | { err
   if (!isIsoDate(from) || !isIsoDate(to)) return { error: "ต้องใส่ date_from และ date_to เป็น YYYY-MM-DD แบบ ค.ศ." };
   if (from > to) return { error: "date_from ต้องไม่หลัง date_to" };
   if (from > through) {
-    return { error: `ยอดขายในไฟล์มีถึงวันที่ ${through} เท่านั้น ช่วงที่ถามยังไม่มีข้อมูล` };
+    // 9 ธ.ค. คลังถามยอดเมื่อวานตอน 09:00 แล้วได้แค่ "ยังไม่มีข้อมูล" ไฟล์นี้สร้างวันละครั้งตอนบ่าย (8 ธ.ค. สร้าง 14:21)
+    // จึงบอกเวลาที่ไฟล์อัปเดตล่าสุดไปด้วย คนถามจะรู้ว่าข้อมูลช้าเพราะรอบอัปเดต ไม่ใช่ระบบเสีย
+    const updated = f.generatedAt && !isNaN(Date.parse(f.generatedAt))
+      ? new Date(f.generatedAt).toLocaleString("th-TH", { timeZone: "Asia/Bangkok", dateStyle: "medium", timeStyle: "short" })
+      : null;
+    return {
+      error: `ยอดขายในไฟล์มีถึงวันที่ ${through} เท่านั้น ช่วงที่ถามยังไม่มีข้อมูล` +
+        (updated ? ` ไฟล์อัปเดตล่าสุด ${updated} (อัปเดตวันละครั้ง บอกเวลานี้ให้คนถามรู้ ห้ามเดาเวลาอัปเดตรอบหน้า)` : ""),
+    };
   }
   const earliest = firstDataDate(f)!;
   if (to < earliest) return { error: `ไฟล์ยอดขายเริ่มที่ ${earliest} ช่วงที่ถามเก่ากว่านั้น` };
