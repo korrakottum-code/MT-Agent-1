@@ -47,9 +47,13 @@ export function unitKey(s: string): string {
   return String(s ?? "")
     .toLowerCase()
     .replace(/\s+/g, "")
-    .replace(/^(สาขา|classgo|class|คลาส|คลาสโก)+/g, "")
+    .replace(/^(สาขา|classgo|คลาสโก|class|คลาส)+/g, "")
     .replace(/[\-_.()\[\]]/g, "")
     .replace(/(สาขา|ครับ|ค่ะ|คะ|นะคะ|นะครับ)+$/g, "");
+}
+
+function isClassGo(s: string): boolean {
+  return /class\s*go|คลาส\s*โก/i.test(String(s ?? ""));
 }
 
 export function matchUnit(
@@ -62,13 +66,24 @@ export function matchUnit(
     // ไม่มีรายชื่อกำหนดไว้ จดตามที่พิมพ์มา แต่ตัดคำว่า "สาขา" ออกให้สะกดตรงกันทุกครั้ง
     return { unit: String(given).trim().replace(/^สาขา\s*/, "") };
   }
-  const exact = roster.find((u) => unitKey(u) === k);
-  if (exact) return { unit: exact };
+  // 8 ธ.ค. รายชื่อมีทั้ง "CLASS GO โคราช" และ "โคราช" ตัดชื่อแบรนด์ออกแล้วเหลือ "โคราช" เท่ากัน
+  // เดิมหยิบตัวแรกในรายชื่อ ผู้จัดการโคราช (Class Clinic) แจ้งกี่รอบก็ไปลงที่ CLASS GO โคราชซึ่งจดไว้แล้ว
+  // ชื่อเหมือนกันหลายตัว ให้ดูว่าคนแจ้งพูดถึงแบรนด์ CLASS GO ไหม พูดก็เอาตัวที่เป็น CLASS GO ไม่พูดก็เอาตัวที่ไม่ใช่
+  const exacts = roster.filter((u) => unitKey(u) === k);
+  if (exacts.length === 1) return { unit: exacts[0] };
+  if (exacts.length > 1) {
+    const goSaid = isClassGo(given);
+    const pick = exacts.filter((u) => isClassGo(u) === goSaid);
+    if (pick.length === 1) return { unit: pick[0] };
+    return { candidates: exacts.slice(0, 3) };
+  }
   const partial = roster.filter((u) => {
     const uk = unitKey(u);
     return uk.length >= 2 && k.length >= 2 && (uk.includes(k) || k.includes(uk));
   });
   if (partial.length === 1) return { unit: partial[0] };
+  const byBrand = partial.filter((u) => isClassGo(u) === isClassGo(given));
+  if (partial.length > 1 && byBrand.length === 1 && new Set(partial.map(unitKey)).size === 1) return { unit: byBrand[0] };
   return { candidates: partial.slice(0, 3) };
 }
 

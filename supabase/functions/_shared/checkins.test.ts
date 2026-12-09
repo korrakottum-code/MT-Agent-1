@@ -57,3 +57,12 @@ Deno.test("นับจากแถวจริง: ใครแล้ว ใค
   assertEquals(text.includes("🔥 ต่อเนื่อง: เชียงราย 3 วัน"), true);
   assertEquals(text.includes("บ่อวิน (ขาด 3 วัน)"), true);
 });
+
+Deno.test("same branch name under two brands goes to the right one", () => {
+  const roster = ["อุดร", "CLASS GO โคราช", "บ่อวิน", "โคราช"];
+  assertEquals(matchUnit("โคราช", roster).unit, "โคราช");
+  assertEquals(matchUnit("สาขาโคราช", roster).unit, "โคราช");
+  assertEquals(matchUnit("คลาสโกสาขาโคราช", roster).unit, "CLASS GO โคราช");
+  assertEquals(matchUnit("Class Go โคราช", roster).unit, "CLASS GO โคราช");
+  assertEquals(matchUnit("CLASS GO โคราช", roster).unit, "CLASS GO โคราช");
+});
