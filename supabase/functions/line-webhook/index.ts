@@ -235,6 +235,39 @@ async function senderMessages(chatId: string, lineUserId: string, myAt?: string 
   }));
 }
 
+// 8 ธ.ค. 22:26 พิมพ์ตอบ "ใช่ค่ะ" แล้วแงวคิดนานเกือบนาที (ติดบั๊กชื่อสาขา) พิมพ์เลยแท็ก "@แงว" สองครั้งกับ "ยืนยันค่ะ @แงว"
+// แงวตอบสามอันติดกันพูดเรื่องเดียวกัน ตัวรวมบอลลูนไม่ช่วย เพราะข้อความแรกเริ่มคิดไปแล้ว และข้อความหลังห่างกันเกินเวลารอ
+// ตั้ม: "ไม่จำเป็นต้องหนึ่งเสมอไปและไม่จำเป็นต้องตอบทุกบอลลูนเสมอไป" จึงไม่รวบทุกอย่าง ดูที่เนื้อหา
+// ข้อความที่แค่เร่งหรือรับคำ (แท็กเปล่า ใช่ ยืนยัน รอนะ) ระหว่างที่ข้อความก่อนหน้าของคนเดียวกันกำลังคิดอยู่ ให้เงียบ
+// เพราะคำตอบที่กำลังมาคือสิ่งที่เขารอ ส่วนข้อความที่มีเรื่องใหม่ยังได้คำตอบของตัวเองตามปกติ
+const TURN_RUNNING_MS = 150_000;
+const NUDGE_WORDS = /(ใช่|ยืนยัน|โอเค|ok|okay|ค่ะ|คะ|ค่า|ครับ|คับ|ฮะ|จ้า|จ้ะ|จ๊ะ|นะ|ด้วย|หน่อย|ตอบ|รอ|อยู่|ยัง|มั้ย|ไหม|เร็ว|ด่วน|เลย|อ่ะ|อะ|ที|จ้ะ|เด้อ|ๆ)/gi;
+function isNudge(text: string): boolean {
+  const left = String(text ?? "")
+    .replace(/@?\s*(แงว|เอ็มที|mt\s?agent\s?\d*)/gi, "")
+    .replace(NUDGE_WORDS, "")
+    .replace(/[\s\p{P}\p{S}]/gu, "");
+  return left.length === 0;
+}
+
+async function startTurn(chatId: string, lineUserId: string): Promise<void> {
+  await supabase.from("audit_logs").insert({
+    action: "turn_running", tool_name: "answering", input: { chat_id: chatId, line_user_id: lineUserId }, result: {}, status: "OK",
+  });
+}
+
+// คนเดียวกันมีข้อความที่เริ่มคิดไปแล้วและยังไม่มีคำตอบลงแชทไหม
+async function earlierTurnRunning(chatId: string, lineUserId: string): Promise<boolean> {
+  const since = new Date(Date.now() - TURN_RUNNING_MS).toISOString();
+  const { data: t } = await supabase.from("audit_logs").select("created_at")
+    .eq("action", "turn_running").eq("input->>chat_id", chatId).eq("input->>line_user_id", lineUserId)
+    .gte("created_at", since).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (!t) return false;
+  const { count } = await supabase.from("messages").select("id", { count: "exact", head: true })
+    .eq("line_group_id", chatId).eq("line_user_id", "bot").gt("created_at", t.created_at);
+  return !count;
+}
+
 // รอจนคนพิมพ์หยุดจริง คืน true ถ้าข้อความนี้คือคนที่ควรตอบ
 //
 // ในกลุ่มต้องระวัง: ถอยให้ข้อความที่ใหม่กว่าได้เฉพาะเมื่อข้อความนั้นจะถูกตอบเองอยู่แล้ว
@@ -6261,6 +6294,8 @@ async function handleEvent(event: any, sim?: Sim) {
       lineGroupId || sim ? undefined : () => showTyping(lineUserId),
     );
     if (!mine) return;
+    if (msgType === "text" && isNudge(text) && await earlierTurnRunning(chatId, lineUserId)) return;
+    await startTurn(chatId, lineUserId);
   }
 
   const caller = await ensureUser(lineUserId, lineGroupId);
@@ -6547,6 +6582,7 @@ async function runBurstSim(sim: any): Promise<Response> {
 
   // เก็บกวาดให้หมด แชทปลอมไม่ควรค้างอยู่ในฐานข้อมูลของทีม
   await supabase.from("messages").delete().eq("line_group_id", chatId);
+  await supabase.from("audit_logs").delete().eq("action", "turn_running").eq("input->>chat_id", chatId);
   if (inGroup) await supabase.from("groups").delete().eq("line_group_id", chatId);
   await supabase.from("users").delete().in("line_user_id", [lineUserId, `SIMOTHER-${tag}`]);
 
