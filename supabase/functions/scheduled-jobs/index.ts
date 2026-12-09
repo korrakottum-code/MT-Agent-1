@@ -1290,6 +1290,15 @@ async function overdueAsk(onlyTaskIds?: string[]) {
       const intro = lineTextMessage(`🐱 ${reask}@${owner.display_name} ${what} (เจ้าของงานกดได้คนเดียว)`, bk.to, people);
       res = await pushMessages(bk.to, [intro, body]);
     }
+    if (res.ok) {
+      // เก็บลงประวัติแชท ถ้าเจ้าของงานพิมพ์ตอบแทนการกดปุ่ม แงวจะรู้ว่ากำลังพูดถึงงานไหน
+      await supabase.from("messages").insert({
+        line_user_id: "bot", line_group_id: bk.to, message_type: "bot",
+        message_text: `🐱 ${reask}@${owner.display_name} ${what}\n` +
+          batch.map((t: any, i: number) => `${i + 1}. ${t.title} (กำหนด ${thaiDate(new Date(t.due_at))})`).join("\n") +
+          "\n[ปุ่ม: เสร็จแล้ว / ขอเลื่อน / ไม่ต้องทำแล้ว]",
+      });
+    }
     if (via === "unreachable" || res.ok) {
       // ทักไม่ถึงก็นับว่าถามแล้ว จะได้ขึ้นในสรุปวันจันทร์ให้ตั้มรู้ ไม่วนพยายามทุกเช้า
       for (const t of batch) {

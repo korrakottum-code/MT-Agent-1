@@ -6004,7 +6004,19 @@ async function handleOverduePostback(event: any): Promise<void> {
   const reply = async (messages: any[]) => {
     await lineSend("/v2/bot/message/reply", { replyToken: event.replyToken, messages });
   };
-  const say = (text: string) => reply([lineTextMessage(text, to, people)]);
+  // ปุ่มไม่ผ่านตัวรับข้อความปกติ จึงเก็บคำตอบของแงวลงประวัติเอง พร้อมบอกว่าใครกดอะไร แงวจะได้เห็นตอนมีคนถามต่อ
+  // ไม่เก็บเป็นข้อความของคนกด เพราะตัวรวมบอลลูนจะนึกว่าเขาพิมพ์ต่อแล้วไม่ตอบข้อความที่เขาพิมพ์จริง
+  const PRESSED: Record<string, string> = {
+    done: "เสร็จแล้ว", later: "ขอเลื่อน", delay: "เลื่อน", cancel: "ไม่ต้องทำแล้ว", cancel_ok: "ยืนยันยกเลิก", keep: "ไม่ยกเลิก",
+  };
+  let pressedBy = "มีคน";
+  const say = async (text: string) => {
+    await reply([lineTextMessage(text, to, people)]);
+    await supabase.from("messages").insert({
+      line_user_id: "bot", line_group_id: to, message_type: "bot",
+      message_text: `[${pressedBy}กดปุ่ม "${PRESSED[act.kind]}"] ${text}`,
+    });
+  };
   const people = to.startsWith("C") ? await loadPeople(supabase) : [];
 
   const { data: task } = await supabase.from("tasks")
@@ -6014,6 +6026,7 @@ async function handleOverduePostback(event: any): Promise<void> {
     .select("id, display_name, role, is_active").eq("line_user_id", event.source?.userId ?? "").maybeSingle();
   const { data: owner } = await supabase.from("users").select("id, display_name, line_user_id")
     .eq("id", task.owner_user_id).maybeSingle();
+  if (tapper?.display_name) pressedBy = `${tapper.display_name} `;
   const allowed = tapper?.is_active && (tapper.id === task.owner_user_id || tapper.id === task.created_by_user_id ||
     tapper.role === "ADMIN");
   if (!allowed) return await say(`ปุ่มนี้สำหรับ @${owner?.display_name ?? "เจ้าของงาน"} หรือคนสั่งงานนะ`);
