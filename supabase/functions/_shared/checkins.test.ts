@@ -66,3 +66,12 @@ Deno.test("same branch name under two brands goes to the right one", () => {
   assertEquals(matchUnit("Class Go โคราช", roster).unit, "CLASS GO โคราช");
   assertEquals(matchUnit("CLASS GO โคราช", roster).unit, "CLASS GO โคราช");
 });
+
+Deno.test("a manager's own branch decides between same-name brands", () => {
+  const roster = ["CLASS GO โคราช", "โคราช"];
+  assertEquals(matchUnit("โคราช", roster, ["CLASS GO โคราช"]).unit, "CLASS GO โคราช");
+  assertEquals(matchUnit("โคราช", roster, ["โคราช"]).unit, "โคราช");
+  assertEquals(matchUnit("โคราช", roster, ["บ่อวิน"]).unit, "โคราช");
+  // พูดถึง CLASS GO ชัด ๆ ชนะสาขาของตัวเอง เช่นผู้จัดการโคราชแจ้งแทน CLASS GO
+  assertEquals(matchUnit("คลาสโกโคราช", roster, ["โคราช"]).unit, "CLASS GO โคราช");
+});

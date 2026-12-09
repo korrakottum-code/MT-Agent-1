@@ -4095,7 +4095,7 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       const c: any = cs[0];
       const unsettled = name === "collection_status" ? await settleRecentReports(ctx) : 0;
       if (name === "collection_submit") {
-        const m = matchUnit(String(input.unit ?? ""), c.units ?? []);
+        const m = matchUnit(String(input.unit ?? ""), c.units ?? [], await myBranches(ctx));
         if (!m.unit) {
           return { error: m.candidates?.length ? `สาขา "${input.unit}" ตรงหลายชื่อ: ${m.candidates.join(", ")} ถามว่าสาขาไหน`
             : `สาขา "${input.unit}" ไม่อยู่ในรายชื่อของรอบนี้ ถามให้ชัด หรือให้คนเปิดรอบเพิ่มสาขา` };
@@ -5007,8 +5007,9 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       const recorded: string[] = [];
       const already: string[] = [];
       const unknown: { given: string; candidates: string[] }[] = [];
+      const mine = await myBranches(ctx);
       for (const g of given) {
-        const m = matchUnit(g, c.units);
+        const m = matchUnit(g, c.units, mine);
         if (!m.unit) {
           unknown.push({ given: g, candidates: m.candidates ?? [] });
           continue;
@@ -5102,7 +5103,7 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       const removed: string[] = [];
       const missing: string[] = [];
       for (const g of input.units ?? []) {
-        const m = matchUnit(String(g), c.units);
+        const m = matchUnit(String(g), c.units, await myBranches(ctx));
         if (!m.unit) { missing.push(String(g)); continue; }
         let q = supabase.from("checkins").delete().eq("campaign_id", c.id).eq("unit", m.unit).eq("checked_on", date);
         if (!canViewOthers(ctx.caller.role)) q = q.eq("reported_by_user_id", ctx.caller.id);
@@ -5949,6 +5950,12 @@ function mentionsBot(message: any): boolean {
 // แต่ละข้อความคิดแยกกันพร้อมกัน ข้อความของคลังอ่านตารางก่อนอีกสองข้อความบันทึกเสร็จ 14 วินาที
 // เลยตอบว่าศรีสะเกษยังขาด ทั้งที่แจ้งมาก่อนแล้ว ก่อนนับจึงรอข้อความที่คนอื่นเพิ่งแท็กแงวในกลุ่มนี้ให้บันทึกเสร็จก่อน
 // รอเฉพาะข้อความที่อายุไม่เกิน 25 วินาทีและยังไม่มีการบันทึกจากคนนั้นหลังข้อความ รอรวมไม่เกิน 15 วินาที (รอฐานข้อมูลไม่กินเวลาประมวลผล)
+// สาขาที่คนนี้ดูแล ใช้ตัดสินตอนชื่อสาขาซ้ำกันระหว่างแบรนด์ (ตั้ม 9 ธ.ค.: ดูจากคนแจ้งก็รู้ว่าสาขาไหน)
+async function myBranches(ctx: Ctx): Promise<string[]> {
+  const { data } = await supabase.from("branch_contacts").select("branch").eq("manager_user_id", ctx.caller.id);
+  return (data ?? []).map((r: any) => String(r.branch));
+}
+
 const REPORT_TOOLS = ["checkin_record", "collection_submit", "branch_metric_record"];
 async function settleRecentReports(ctx: Ctx): Promise<number> {
   if (!ctx.lineGroupId || ctx.dryRun) return 0;
