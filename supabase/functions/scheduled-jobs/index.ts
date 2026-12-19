@@ -1026,7 +1026,9 @@ async function claimReminder(id: string): Promise<boolean> {
 const COMPOSE_RETRY_WAITS_MS = [3_000, 10_000];
 const COMPOSE_FAST_FAIL_MS = 15_000;
 
-async function composeAgentReminder(reminderId: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+async function composeAgentReminder(
+  reminderId: string,
+): Promise<{ ok: true; text: string } | { ok: true; skip: true } | { ok: false; error: string }> {
   for (let attempt = 0; ; attempt++) {
     const started = Date.now();
     let failure: string;
@@ -1039,6 +1041,7 @@ async function composeAgentReminder(reminderId: string): Promise<{ ok: true; tex
         signal: AbortSignal.timeout(120_000),
       });
       const out = await res.json().catch(() => ({}));
+      if (res.ok && out.skip) return { ok: true, skip: true };
       if (res.ok && out.answer) return { ok: true, text: String(out.answer) };
       failure = String(out.error ?? `คิดเนื้อหาไม่สำเร็จ (${res.status})`);
       // 404 409 และ 500 ที่มีคำอธิบายมาด้วย คือตัวรับแชทตอบเองว่าทำไม่ได้ ลองซ้ำก็ได้ผลเดิม
@@ -1064,7 +1067,7 @@ async function dueReminders() {
     .limit(50);
   if (!due || due.length === 0) return;
 
-  let sent = 0, repeated = 0, stopped = 0, failed = 0, gaveUp = 0;
+  let sent = 0, repeated = 0, stopped = 0, failed = 0, gaveUp = 0, skipped = 0;
   for (const r of due) {
     if (r.last_failed_at && now - new Date(r.last_failed_at).getTime() < RETRY_AFTER_MS) continue;
     if (!(await claimReminder(r.id))) continue;
@@ -1134,6 +1137,19 @@ async function dueReminders() {
         await recordFailure(composed.error);
         continue;
       }
+      // คนตั้งสั่งไว้ว่ากรณีนี้ไม่ต้องส่ง ถือว่ารอบนี้ทำเสร็จ เลื่อนไปรอบถัดไปตามปกติ ไม่นับว่าพัง
+      if ("skip" in composed) {
+        skipped++;
+        const clear = { last_error: null, last_failed_at: null, claimed_at: null, fail_count: 0 };
+        if (hasNext) {
+          await supabase.from("reminders").update({
+            ...clear, remind_at: next!.toISOString(), repeat_count: (r.repeat_count ?? 0) + 1,
+          }).eq("id", r.id);
+        } else {
+          await supabase.from("reminders").update({ ...clear, status: "SENT", sent_at: new Date().toISOString() }).eq("id", r.id);
+        }
+        continue;
+      }
       body = composed.text;
     } else {
       body = String(r.message);
@@ -1166,7 +1182,7 @@ async function dueReminders() {
   await supabase.from("audit_logs").insert({
     action: "scheduled_job", tool_name: "due_reminders",
     input: {},
-    result: { sent, repeated, failed, gave_up: gaveUp, stopped_because_task_done: stopped },
+    result: { sent, repeated, failed, skipped, gave_up: gaveUp, stopped_because_task_done: stopped },
     status: failed > 0 ? "ERROR" : "OK",
   });
 }

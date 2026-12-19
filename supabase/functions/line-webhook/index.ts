@@ -6485,6 +6485,8 @@ async function handleEvent(event: any, sim?: Sim) {
 // ตัวเตือนแบบ live ถึงเวลาแล้ว งานตามเวลาเรียกมาที่นี่ให้คิดเนื้อหา แล้วไปส่งเองต่อ
 // แยกการคิดกับการส่ง ให้ฝั่งงานตามเวลาเป็นคนเดียวที่ส่งและนับว่าส่งถึงหรือเปล่า
 // คิดในนามคนที่ตั้งตัวเตือน สิทธิ์จึงเท่ากับเขา แต่อ่านอย่างเดียว เพราะตอนนั้นไม่มีใครอยู่คุม
+const REMINDER_SKIP = "SKIP";
+
 async function composeScheduledReminder(body: string): Promise<Response> {
   const id = JSON.parse(body)?.compose_reminder?.reminder_id;
   const { data: r } = await supabase.from("reminders")
@@ -6507,9 +6509,14 @@ async function composeScheduledReminder(body: string): Promise<Response> {
   const instruction =
     `[ตัวเตือนอัตโนมัติที่ ${caller.display_name ?? "ทีม"} ตั้งไว้ ถึงเวลาส่งแล้ว ตอนนี้ไม่มีใครพิมพ์มา]\n` +
     `ทำตามคำสั่งข้างล่าง แล้วเขียนเฉพาะข้อความที่จะส่งเข้าแชทนี้ ข้อมูลทุกตัวต้องมาจากเครื่องมือที่เรียกในรอบนี้ ` +
-    `ไม่ต้องทักทาย ไม่ต้องบอกว่าเป็นตัวเตือน ไม่ต้องถามกลับ เพราะไม่มีใครรอตอบอยู่:\n${r.message}`;
+    `ไม่ต้องทักทาย ไม่ต้องบอกว่าเป็นตัวเตือน ไม่ต้องถามกลับ เพราะไม่มีใครรอตอบอยู่\n` +
+    // 19 ธ.ค. ตัวเตือนของตั้มสั่งว่า "ถ้าไม่มีงานค้าง ไม่ต้องส่งอะไรเลย" โมเดลเช็คแล้วไม่มีงานจึงตอบว่างเปล่า
+    // ระบบนับว่าว่างเปล่าคือพัง สลับไปโมเดลสำรองซึ่งก็ว่างเหมือนกัน แล้วส่งแจ้งปัญหาหาตั้มแทนที่จะเงียบตามที่สั่ง
+    // จึงให้บอกการงดส่งด้วยคำที่ตกลงกันไว้ ว่างเปล่ายังนับเป็นความผิดพลาดเหมือนเดิม
+    `ถ้าคำสั่งบอกให้ไม่ต้องส่งในกรณีที่ตรวจเจอ ให้ตอบคำเดียวว่า ${REMINDER_SKIP} ห้ามตอบว่างเปล่า:\n${r.message}`;
   try {
     const answer = await runAgent(instruction, ctx, r.chat_id, { skipLatestMessage: false, purpose: "scheduled" });
+    if (answer.trim().replace(/[\s.。!]/g, "").toUpperCase() === REMINDER_SKIP) return Response.json({ skip: true });
     if (!answer.trim()) return Response.json({ error: "คิดเนื้อหาออกมาว่างเปล่า" }, { status: 500 });
     return Response.json({ answer });
   } catch (e) {
