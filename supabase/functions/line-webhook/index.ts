@@ -126,7 +126,14 @@ async function sendReply(
   const messages = [plain, ...rest];
   const id = await lineSend("/v2/bot/message/reply", { replyToken, messages });
   if (id) return id;
-  return await lineSend("/v2/bot/message/push", { to, messages });
+  // ไลน์ปฏิเสธทั้งชุดถ้ารูปใดรูปหนึ่งใช้ไม่ได้ อย่าให้รูปที่พังทำให้คำตอบที่เป็นข้อความหายไปด้วย
+  // reply token ยังใช้ได้ถ้าครั้งก่อนถูกปฏิเสธ จึงลองแบบข้อความล้วนก่อนตกไปใช้ push
+  const textOnly = messages.filter((m: any) => m.type === "text");
+  if (textOnly.length !== messages.length) {
+    const id2 = await lineSend("/v2/bot/message/reply", { replyToken, messages: textOnly });
+    if (id2) return id2;
+  }
+  return await lineSend("/v2/bot/message/push", { to, messages: textOnly });
 }
 
 const pushAsBot: PushFn = async (to, text) => {
