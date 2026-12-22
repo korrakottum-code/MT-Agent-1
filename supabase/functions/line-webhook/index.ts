@@ -3425,7 +3425,8 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
         const known = await knownNumbers(ctx);
         const close = (v: number) => known.some((k) => k === v || Math.abs(k - v) <= Math.max(Math.abs(k) * 0.005, 0.51) ||
           [100, 1000].some((r) => Math.round(k / r) * r === v));
-        const unknown = [...new Set(numbersIn(JSON.stringify(spec)).map(Math.abs))]
+        // ตัวเลขที่ตามด้วย % เป็นอัตราส่วนที่คำนวณจากตัวเลขอื่น เช่น 36 จากเป้า 30 = 120% ไม่ต้องมีที่มาตรง ๆ
+        const unknown = [...new Set(numbersIn(JSON.stringify(spec).replace(/-?\d[\d,]*(?:\.\d+)?\s*%/g, " ")).map(Math.abs))]
           .filter((v) => v >= 100 && !(v >= 1900 && v <= 2100) && !(v >= 2400 && v <= 2700) && !close(v));
         if (unknown.length) {
           return {

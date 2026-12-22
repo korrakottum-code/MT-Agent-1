@@ -22,3 +22,21 @@ Deno.test("labels are escaped", () => {
   const svg = chartSvg({ type: "bar", title: "<x>", items: [{ label: "a&b", value: 1 }] });
   assertEquals(svg.includes("&lt;x&gt;") && svg.includes("a&amp;b"), true);
 });
+
+import { normalizeDashboard, validateDashboard } from "./dashboard_svg.ts";
+Deno.test("dashboard spec slips are normalized", () => {
+  const d = normalizeDashboard({
+    header: { title: "t" },
+    sections: [
+      { kind: "columns", columns: [{ title: "a", blocks: [{ rows: [["x", 1200]], columns: ["c1", "c2"] }] }] },
+      { kind: "panel", title: "b", blocks: [{ items: [{ label: "Nano", pct: 42, value: 15 }] }] },
+      { kind: "kpis", items: [{ label: "k", value: 4854 }] },
+    ],
+  });
+  assertEquals(validateDashboard(d), null);
+  assertEquals(d.sections[0].panels[0].blocks[0].kind, "table");
+  assertEquals(d.sections[0].panels[0].blocks[0].rows[0][1], "1,200");
+  assertEquals(d.sections[1].panel.blocks[0].kind, "bars");
+  assertEquals(d.sections[1].panel.blocks[0].items[0].pct, 42);
+  assertEquals(d.sections[2].items[0].value, "4,854");
+});

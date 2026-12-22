@@ -483,6 +483,21 @@ export function stripMissing<T>(value: T, has: (ch: string) => boolean): T {
 // columns:[...] แทน panels:[...] · panel ที่ใส่ title/blocks ตรง ๆ ไม่ห่อใน panel · ตัวเลขที่ไม่ได้ส่งเป็นข้อความ
 export function normalizeDashboard(spec: any): any {
   if (!spec || typeof spec !== "object") return spec;
+  // บล็อกที่ไม่บอก kind เดาจากหน้าตาข้อมูล
+  const guessKind = (b: any): any => {
+    if (!b || typeof b !== "object" || b.kind) return b;
+    const items = Array.isArray(b.items) ? b.items : null;
+    const kind = Array.isArray(b.rows) && Array.isArray(b.columns) ? "table"
+      : b.percent != null ? "donut"
+      : items?.every((i: any) => typeof i === "string") ? "steps"
+      : items?.some((i: any) => i?.pct != null) ? "bars"
+      : items?.some((i: any) => i?.body != null) ? "alerts"
+      : items?.some((i: any) => i?.title != null) ? "tiles"
+      : items ? "list"
+      : typeof b.text === "string" ? (b.tone ? "callout" : "text") : undefined;
+    return kind ? { ...b, kind } : b;
+  };
+  const fixPanel = (p: any) => p && Array.isArray(p.blocks) ? { ...p, blocks: p.blocks.map(guessKind) } : p;
   const sections = (Array.isArray(spec.sections) ? spec.sections : []).map((s: any) => {
     if (!s || typeof s !== "object") return s;
     if (s.kind === "columns" && !Array.isArray(s.panels) && Array.isArray(s.columns)) return { ...s, panels: s.columns };
@@ -492,7 +507,10 @@ export function normalizeDashboard(spec: any): any {
     }
     if (!s.kind && Array.isArray(s.blocks)) return { kind: "panel", panel: s };
     return s;
-  });
+  }).map((s: any) =>
+    s?.kind === "panel" ? { ...s, panel: fixPanel(s.panel) }
+    : s?.kind === "columns" && Array.isArray(s.panels) ? { ...s, panels: s.panels.map(fixPanel) } : s
+  );
   // ช่องที่เป็นข้อความบนรูปถ้าโมเดลส่งมาเป็นตัวเลข ใส่ลูกน้ำให้และทำเป็นข้อความ ไม่งั้นวัดความกว้างผิดแล้วหน่วยทับตัวเลข
   // percent กับ pct เป็นตัวเลขจริงที่ใช้วาดสัดส่วน ไม่แปลง
   const fixNums = (v: any, key = ""): any => {
