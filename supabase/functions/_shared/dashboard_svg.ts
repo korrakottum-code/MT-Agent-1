@@ -109,12 +109,12 @@ function textLines(lines: Line[], x: number, y: number, size: number, lh: number
   ).join("");
 }
 
-function one(text: string, x: number, y: number, size: number, fill: string, opts: { bold?: boolean; anchor?: string } = {}): string {
+function one(text: string | number, x: number, y: number, size: number, fill: string, opts: { bold?: boolean; anchor?: string } = {}): string {
   return `<text x="${x}" y="${y}" font-size="${size}" fill="${fill}" font-weight="${opts.bold ? "bold" : "normal"}" text-anchor="${opts.anchor ?? "start"}">${esc(text)}</text>`;
 }
 
 // ตัดข้อความบรรทัดเดียวให้พอดีความกว้าง
-function fit(text: string, width: number, size: number, measure: Measure, bold = false): string {
+function fit(text: string | number, width: number, size: number, measure: Measure, bold = false): string {
   const s = String(text ?? "");
   if (measure(s, size, bold) <= width) return s;
   let out = "";
@@ -344,7 +344,7 @@ function drawKpis(items: Extract<Section, { kind: "kpis" }>["items"], y: number,
       svg += `<rect x="${x}" y="${yy}" width="${w}" height="152" rx="${R}" fill="${C.card}" stroke="${C.line}" stroke-width="2"/>` +
         `<path d="M${x + 14} ${yy + 1.5} H${x + w - 14}" stroke="${c.main}" stroke-width="6" stroke-linecap="round"/>` +
         one(fit(it.label, w - 48, 20, m, true), x + 24, yy + 44, 20, C.ink, { bold: true });
-      const vw = m(it.value, 44, true);
+      const vw = m(String(it.value), 44, true);
       svg += one(fit(it.value, w - 48, 44, m, true), x + 24, yy + 100, 44, C.ink, { bold: true });
       if (it.suffix) svg += one(fit(it.suffix, w - 60 - vw, 22, m), x + 34 + vw, yy + 100, 22, C.faint);
       let sx = x + 24;
@@ -477,4 +477,31 @@ export function stripMissing<T>(value: T, has: (ch: string) => boolean): T {
     typeof v === "string" ? clean(v) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object"
       ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
   return walk(value);
+}
+
+// โมเดลชอบเขียนโครงต่างจากที่บอกนิดหน่อย รับไว้แทนที่จะปฏิเสธ
+// columns:[...] แทน panels:[...] · panel ที่ใส่ title/blocks ตรง ๆ ไม่ห่อใน panel · ตัวเลขที่ไม่ได้ส่งเป็นข้อความ
+export function normalizeDashboard(spec: any): any {
+  if (!spec || typeof spec !== "object") return spec;
+  const sections = (Array.isArray(spec.sections) ? spec.sections : []).map((s: any) => {
+    if (!s || typeof s !== "object") return s;
+    if (s.kind === "columns" && !Array.isArray(s.panels) && Array.isArray(s.columns)) return { ...s, panels: s.columns };
+    if (s.kind === "panel" && !s.panel && Array.isArray(s.blocks)) {
+      const { kind: _k, ...rest } = s;
+      return { kind: "panel", panel: rest };
+    }
+    if (!s.kind && Array.isArray(s.blocks)) return { kind: "panel", panel: s };
+    return s;
+  });
+  // ช่องที่เป็นข้อความบนรูปถ้าโมเดลส่งมาเป็นตัวเลข ใส่ลูกน้ำให้และทำเป็นข้อความ ไม่งั้นวัดความกว้างผิดแล้วหน่วยทับตัวเลข
+  // percent กับ pct เป็นตัวเลขจริงที่ใช้วาดสัดส่วน ไม่แปลง
+  const fixNums = (v: any, key = ""): any => {
+    if (typeof v === "number" && !["percent", "pct", "pill_column"].includes(key) && !/^\d+$/.test(key)) {
+      return v.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    }
+    if (Array.isArray(v)) return key === "highlight_rows" ? v : v.map((x) => fixNums(x));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fixNums(x, k)]));
+    return v;
+  };
+  return fixNums({ ...spec, sections });
 }

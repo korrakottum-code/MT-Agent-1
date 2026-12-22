@@ -36,7 +36,7 @@ import { adsBranchResult, type BranchMetricsResponse, formatAdsBranchThai, SORTS
 import { formatTTThai, ttResult, type TTStats } from "../_shared/clinic_tt.ts";
 import { businessWatch, fetchWatchInput, formatWatchThai, type MetricRow } from "../_shared/business_watch.ts";
 import { type ChartSpec, numbersIn, unknownNumbers, validateSpec } from "../_shared/chart_svg.ts";
-import { validateDashboard } from "../_shared/dashboard_svg.ts";
+import { normalizeDashboard, validateDashboard } from "../_shared/dashboard_svg.ts";
 
 const CHANNEL_SECRET = Deno.env.get("LINE_CHANNEL_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -3416,7 +3416,7 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
 
     case "make_dashboard": {
       if (ctx.readOnly) return { error: "ตัวเตือนอัตโนมัติส่งรูปไม่ได้ ส่งรูปได้เฉพาะตอนตอบแชท" };
-      const spec = { header: input.header, sections: input.sections, footer: input.footer };
+      const spec = normalizeDashboard({ header: input.header, sections: input.sections, footer: input.footer });
       const bad = validateDashboard(spec);
       if (bad) return { error: bad };
       if ((ctx.outImages ?? []).length >= 4) return { error: "ทำรูปได้ไม่เกิน 4 รูปต่อคำตอบ" };

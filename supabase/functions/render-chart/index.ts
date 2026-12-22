@@ -7,7 +7,7 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { initWasm, Resvg } from "npm:@resvg/resvg-wasm@2.6.2";
 import { chartSvg, type ChartSpec, validateSpec } from "../_shared/chart_svg.ts";
-import { dashboardSvg, type DashboardSpec, stripMissing, validateDashboard } from "../_shared/dashboard_svg.ts";
+import { dashboardSvg, type DashboardSpec, normalizeDashboard, stripMissing, validateDashboard } from "../_shared/dashboard_svg.ts";
 import opentype from "npm:opentype.js@1.3.4";
 
 const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -54,7 +54,8 @@ Deno.serve(async (req) => {
   const key = Deno.env.get("CRON_SECRET") ?? "";
   if (!key || req.headers.get("x-cron-key") !== key) return new Response("forbidden", { status: 403 });
   try {
-    const { spec, dashboard, test } = await req.json();
+    const { spec, dashboard: raw, test } = await req.json();
+    const dashboard = raw ? normalizeDashboard(raw) : null;
     const bad = dashboard ? validateDashboard(dashboard) : validateSpec(spec);
     if (bad) return Response.json({ error: bad }, { status: 400 });
     const fonts = await prepare();
