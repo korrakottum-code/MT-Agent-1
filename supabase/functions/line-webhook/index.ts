@@ -35,6 +35,7 @@ import { formatRoomThai, mergeRoomStats, roomResult, type RoomStatsResponse, spl
 import { adsBranchResult, type BranchMetricsResponse, formatAdsBranchThai, SORTS as ADS_BRANCH_SORTS } from "../_shared/clinic_ads_branch.ts";
 import { formatTTThai, ttResult, type TTStats } from "../_shared/clinic_tt.ts";
 import { businessWatch, fetchWatchInput, formatWatchThai, type MetricRow } from "../_shared/business_watch.ts";
+import { type ChartSpec, numbersIn, unknownNumbers, validateSpec } from "../_shared/chart_svg.ts";
 
 const CHANNEL_SECRET = Deno.env.get("LINE_CHANNEL_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -110,11 +111,11 @@ async function lineSend(path: string, payload: unknown): Promise<string | null> 
 
 // extra = ข้อความแยกบอลลูนต่อท้ายคำตอบ ใช้แนบเรื่องที่ต้องแจ้ง ADMIN โดยไม่ปนเนื้อคำตอบ
 async function sendReply(
-  replyToken: string, to: string, text: string, quoteToken?: string | null, extra: string[] = [],
+  replyToken: string, to: string, text: string, quoteToken?: string | null, extra: (string | object)[] = [],
 ): Promise<string | null> {
   const plain: any = { type: "text", text: text.slice(0, 4900) };
   if (quoteToken) plain.quoteToken = quoteToken;
-  const rest = extra.slice(0, 4).map((t) => ({ type: "text", text: t.slice(0, 4900) }));
+  const rest = extra.slice(0, 4).map((t) => typeof t === "string" ? { type: "text", text: t.slice(0, 4900) } : t);
   // @ชื่อ ในคำตอบกลายเป็นแท็กจริงในกลุ่ม ถ้า LINE ไม่รับ (เช่นคนนั้นไม่อยู่ในกลุ่ม) ส่งแบบตัวหนังสือแทน
   const tagged: any = lineTextMessage(text.slice(0, 4900), to, await loadPeople(supabase));
   if (tagged.type === "textV2") {
@@ -1371,6 +1372,64 @@ const TOOLS = [
     },
   },
   {
+    name: "make_chart",
+    description:
+      "ทำกราฟหรือการ์ดสรุปตัวเลขเป็นรูปภาพ ส่งต่อท้ายคำตอบในแชทนี้ ใช้เมื่อมีคนขอ 'ทำเป็นภาพ' 'ทำกราฟ' 'ขอเป็นรูป' " +
+      "ต้องเรียกเครื่องมือดึงตัวเลขในรอบนี้ก่อน แล้วใส่ตัวเลขตามผลนั้น ตัวเลขที่ไม่มีในผลของเครื่องมือจะถูกปฏิเสธ " +
+      "ห้ามคำนวณตัวเลขใหม่ใส่เอง (ผลรวม ส่วนต่าง) ถ้าอยากโชว์ % เปลี่ยนแปลง ให้ใส่เป็นข้อความใน note แทน " +
+      "card = การ์ดตัวเลขสำคัญหลายตัวในรูปเดียว (สรุปภาพรวม) · bar = แท่งเทียบหลายรายการ เช่น สาขา · line = เส้นตามเวลา เช่น รายวัน " +
+      "ทำได้สูงสุด 4 รูปต่อคำตอบ คำตอบที่เป็นข้อความให้สั้น ไม่ต้องพิมพ์ตัวเลขทั้งหมดซ้ำ",
+    input_schema: {
+      type: "object",
+      properties: {
+        type: { type: "string", enum: ["card", "bar", "line"] },
+        title: { type: "string", description: "หัวรูป บอกว่าเป็นตัวเลขอะไร ช่วงวันไหน" },
+        subtitle: { type: "string", description: "บรรทัดรอง เช่น เทียบกับช่วงไหน" },
+        unit: { type: "string", description: "หน่วยของทั้งรูป ฿ / % / คิว / คน ไม่ใส่ก็ได้" },
+        items: {
+          type: "array",
+          description: "card และ bar: รายการละ label กับ value (ตัวเลข) note เป็นข้อความเล็กใต้ตัวเลข เช่น +12% จากเดือนก่อน unit ใส่ถ้าต่างจากทั้งรูป",
+          items: {
+            type: "object",
+            properties: { label: { type: "string" }, value: { type: "number" }, note: { type: "string" }, unit: { type: "string" } },
+            required: ["label", "value"],
+          },
+        },
+        labels: { type: "array", items: { type: "string" }, description: "line: ป้ายแกนนอน เช่น วันที่" },
+        series: {
+          type: "array",
+          description: "line: ไม่เกิน 4 เส้น แต่ละเส้นมี values ยาวเท่า labels",
+          items: {
+            type: "object",
+            properties: { name: { type: "string" }, values: { type: "array", items: { type: "number" } } },
+            required: ["name", "values"],
+          },
+        },
+        source: { type: "string", description: "ที่มาของตัวเลข แสดงมุมล่าง เช่น ไฟล์ยอดขาย CEO Dashboard" },
+      },
+      required: ["type", "title"],
+    },
+  },
+  {
+    name: "export_business_report",
+    description:
+      "ทำไฟล์ Excel ตัวเลขธุรกิจแยกสาขา (ยอดขาย คิว Qlass งบแอด Meta) ช่วงวันที่ระบุ เทียบกับช่วงเดียวกันของเดือนก่อน แล้วส่งลิงก์ดาวน์โหลด " +
+      "ใช้เมื่อขอ 'ทำเป็น Excel' 'ขอไฟล์ตัวเลข' ของยอดขาย คิว หรือแอด (ไฟล์รายงานงานใช้ export_report) " +
+      "เฉพาะผู้บริหาร ถ้าขอในกลุ่ม ลิงก์จะส่งเข้าแชทส่วนตัวของผู้ขอ ลิงก์เปิดได้ 24 ชั่วโมง",
+    input_schema: {
+      type: "object",
+      properties: {
+        date_from: { type: "string", description: "วันเริ่ม YYYY-MM-DD แบบ ค.ศ." },
+        date_to: { type: "string", description: "วันสุดท้าย YYYY-MM-DD รวมวันนั้น" },
+        sections: {
+          type: "array", items: { type: "string", enum: ["sales", "queues", "ads"] },
+          description: "ไม่ใส่ = ทั้งสามแผ่น",
+        },
+      },
+      required: ["date_from", "date_to"],
+    },
+  },
+  {
     name: "export_report",
     description:
       "ทำรายงานงานเป็นไฟล์ Excel แล้วส่งลิงก์ดาวน์โหลดให้ " +
@@ -2240,7 +2299,12 @@ type Ctx = {
   // อ่านข้อมูลแล้วรายงานได้ แต่ห้ามแก้ข้อมูลหรือส่งอะไรออกไปเอง ปฏิเสธจริง ไม่ใช่แกล้งทำว่าสำเร็จแบบโหมดข้อสอบ
   readOnly?: boolean;
   // ของที่แนบมากับข้อความนี้ ให้ tool หยิบไปใช้ได้โดยไม่ต้องส่งผ่านพารามิเตอร์
-  attachment?: { messageId: string; name: string } | null; caller: any; group: any; lineGroupId: string | null };
+  attachment?: { messageId: string; name: string } | null; caller: any; group: any; lineGroupId: string | null;
+  // ผลของเครื่องมือที่เรียกในรอบนี้ make_chart ใช้ตรวจว่าตัวเลขบนรูปมาจากข้อมูลจริง
+  toolText?: string[];
+  // รูปกราฟที่ทำในรอบนี้ ส่งต่อท้ายคำตอบด้วย reply ไม่กินโควตา
+  outImages?: { url: string; preview: string }[];
+};
 
 const canViewOthers = (role: string) => ["MANAGER", "ADMIN", "EXECUTIVE"].includes(role);
 
@@ -3259,6 +3323,114 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
 
     case "read_link": {
       return await readLink(String(input.url ?? ""));
+    }
+
+    case "make_chart": {
+      if (ctx.readOnly) return { error: "ตัวเตือนอัตโนมัติส่งรูปไม่ได้ ส่งรูปได้เฉพาะตอนตอบแชท" };
+      const spec: ChartSpec = {
+        type: input.type, title: String(input.title ?? ""), subtitle: input.subtitle, unit: input.unit,
+        items: input.items, labels: input.labels, series: input.series, source: input.source,
+      };
+      const bad = validateSpec(spec);
+      if (bad) return { error: bad };
+      if ((ctx.outImages ?? []).length >= 4) return { error: "ทำรูปได้ไม่เกิน 4 รูปต่อคำตอบ" };
+      const known = numbersIn((ctx.toolText ?? []).join(" "));
+      const unknown = unknownNumbers(spec, known);
+      if (unknown.length) {
+        return {
+          error: `ตัวเลข ${unknown.slice(0, 6).join(", ")} ไม่มีในผลของเครื่องมือที่เรียกในรอบนี้ ` +
+            "เรียกเครื่องมือดึงตัวเลขก่อน แล้วใส่ตามผลนั้นเท่านั้น ห้ามคำนวณหรือเดาตัวเลขเอง",
+        };
+      }
+      const res = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/render-chart`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-cron-key": Deno.env.get("CRON_SECRET") ?? "" },
+        body: JSON.stringify({ spec, test: Boolean(ctx.dryRun) }),
+        signal: AbortSignal.timeout(60_000),
+      }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: String(e) }) } as any));
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok || !out.url) return { error: `ทำรูปไม่สำเร็จ: ${out.error ?? res.status} บอกตรง ๆ ว่าทำรูปไม่ได้ ห้ามบอกว่าส่งแล้ว` };
+      (ctx.outImages ??= []).push({ url: out.url, preview: out.preview ?? out.url });
+      return {
+        image_ready: true, images_this_reply: ctx.outImages.length,
+        note: "รูปจะส่งต่อท้ายคำตอบนี้อัตโนมัติ ตอบสั้น ๆ ว่าทำรูปให้แล้ว ไม่ต้องใส่ลิงก์ ไม่ต้องพิมพ์ตัวเลขทั้งหมดซ้ำ",
+      };
+    }
+
+    case "export_business_report": {
+      if (!canSeeClinicNumbers(ctx.caller.role)) return { error: CLINIC_NUMBERS_DENIED };
+      if (ctx.readOnly) return { error: "ตัวเตือนอัตโนมัติทำไฟล์ตัวเลขไม่ได้ ให้คนสั่งในแชทแทน" };
+      const from = String(input.date_from ?? ""), to = String(input.date_to ?? "");
+      if (!isIsoDate(from) || !isIsoDate(to) || from > to) return { error: "date_from และ date_to ต้องเป็น YYYY-MM-DD และ from ไม่หลัง to" };
+      const want: string[] = Array.isArray(input.sections) && input.sections.length ? input.sections : ["sales", "queues", "ads"];
+      // เรียกเครื่องมือเดิมแบบแชทส่วนตัว จะได้ผลเป็นตัวเลขจริง ไม่ใช่ข้อความว่าส่งเข้าแชทส่วนตัวแล้ว
+      const inner: Ctx = { ...ctx, lineGroupId: null, group: null };
+      const XLSX = await import("npm:xlsx@0.18.5");
+      const wb = XLSX.utils.book_new();
+      const notes: string[] = [];
+      const summary: any[] = [];
+      const add = (name: string, rows: any[]) => {
+        if (rows.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), name);
+      };
+      if (want.includes("sales")) {
+        const r = await executeTool("clinic_sales", { date_from: from, date_to: to, by_branch: true, compare: "previous_month" }, inner);
+        if (r?.error) notes.push(`ยอดขาย: ${r.error}`);
+        else {
+          summary.push({ "หัวข้อ": "ยอดขายหน้าร้านรวม (บาท)", "ช่วงนี้": r.total, "ช่วงเทียบ": r.compare?.total ?? "", "เปลี่ยนแปลง %": r.compare?.change_pct ?? "" });
+          add("ยอดขายรายสาขา", (r.branches ?? []).map((b: any) => ({
+            "สาขา": b.name, "ยอดขาย (บาท)": b.total, "ช่วงเทียบ (บาท)": b.compare_total ?? "", "เปลี่ยนแปลง %": b.change_pct ?? "",
+          })));
+          if (r.period?.clipped_to_data) notes.push(`ยอดขายมีข้อมูลถึง ${r.period.to} เท่านั้น`);
+        }
+      }
+      if (want.includes("queues")) {
+        const r = await executeTool("clinic_queues", { date_from: from, date_to: to, by_branch: true, compare: "previous_month" }, inner);
+        if (r?.error) notes.push(`คิว: ${r.error}`);
+        else {
+          const sm = r.summary ?? {};
+          summary.push({ "หัวข้อ": "คิวจองรวม", "ช่วงนี้": sm.booked ?? "", "ช่วงเทียบ": r.compare?.summary?.booked ?? "", "เปลี่ยนแปลง %": r.compare?.booked_change_pct ?? "" });
+          summary.push({ "หัวข้อ": "อัตรามาจริง %", "ช่วงนี้": sm.show_rate_pct ?? "", "ช่วงเทียบ": r.compare?.summary?.show_rate_pct ?? "", "เปลี่ยนแปลง %": r.compare?.show_rate_change_points != null ? `${r.compare.show_rate_change_points} จุด` : "" });
+          add("คิวรายสาขา", (r.branches ?? []).map((b: any) => ({
+            "สาขา": b.name, "คิวจอง": b.booked, "มาจริง": b.done, "ไม่มา": b.no_show, "ยกเลิก": b.cancelled,
+            "ยังไม่ปิดสถานะ": b.not_closed_yet, "อัตรามาจริง %": b.show_rate_pct, "ลูกค้าใหม่": b.new_customers,
+            "ลูกค้าเก่า": b.returning_customers, "ลูกค้าคอร์ส": b.course_customers,
+          })));
+        }
+      }
+      if (want.includes("ads")) {
+        const r = await executeTool("clinic_ads_by_branch", { date_from: from, date_to: to, compare: "previous_month" }, inner);
+        if (r?.error) notes.push(`แอด: ${r.error}`);
+        else {
+          add("แอดรายสาขา", (r.branches ?? []).map((b: any) => ({
+            "รหัส": b.code ?? "", "สาขา/แคมเปญ": b.name, "งบ (บาท)": b.spend, "คนทัก": b.inbox, "คุยจริง": b.talked,
+            "คุยจริง %": b.talked_pct, "ลีด": b.leads ?? "", "ต่อคนทัก (บาท)": b.cost_per_inbox,
+          })));
+          if (r.note) notes.push(`แอด: ${r.note}`);
+        }
+      }
+      if (!wb.SheetNames.length) return { error: `ดึงตัวเลขไม่ได้เลย ${notes.join(" · ")}` };
+      const cover = [...summary, ...notes.map((n) => ({ "หัวข้อ": "หมายเหตุ", "ช่วงนี้": n }))];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cover.length ? cover : [{ "หัวข้อ": `${from} ถึง ${to}` }]), "สรุป");
+      wb.SheetNames.unshift(wb.SheetNames.pop()!);
+      const buf = new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }));
+      const name = `ตัวเลขธุรกิจ_${from}_ถึง_${to}.xlsx`;
+      const path = ctx.dryRun ? `reports/_test/${Date.now()}.xlsx` : `reports/${Date.now()}_${name.replace(/[^\p{L}\p{N}._-]+/gu, "_")}`;
+      const { error: upErr } = await supabase.storage.from("task-attachments").upload(path, buf, {
+        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", upsert: false,
+      });
+      if (upErr) return { error: `เก็บไฟล์ไม่สำเร็จ: ${upErr.message}` };
+      const { data: signed } = await supabase.storage.from("task-attachments").createSignedUrl(path, 24 * 3600);
+      if (!signed?.signedUrl) return { error: "ทำลิงก์ดาวน์โหลดไม่สำเร็จ" };
+      const report = { file_name: name, sheets: wb.SheetNames, bytes: buf.length, notes };
+      if (ctx.dryRun) {
+        await supabase.storage.from("task-attachments").remove([path]);
+        return { report, dry_run: "โหมดข้อสอบ สร้างไฟล์จริงแล้วลบทิ้ง ไม่ได้ส่งลิงก์ให้ใคร" };
+      }
+      if (ctx.lineGroupId) {
+        const sent = await sendNumbersPrivately(ctx, `📊 ${name}\nเปิดได้ 24 ชั่วโมง ใครมีลิงก์ก็เปิดได้ อย่าส่งต่อในกลุ่ม\n${signed.signedUrl}`);
+        return sent?.error ? sent : { report, sent_to_dm: true, note: "ลิงก์ไฟล์ส่งเข้าแชทส่วนตัวแล้ว ห้ามแปะลิงก์หรือตัวเลขในกลุ่ม" };
+      }
+      return { report, download_url: signed.signedUrl, expires_in_hours: 24, note: "ส่งลิงก์นี้ให้ผู้ขอ บอกว่าเปิดได้ 24 ชั่วโมง" };
     }
 
     case "export_report": {
@@ -5450,6 +5622,8 @@ const SYSTEM_RULES = `คุณคือ "แงว" (MT Agent) — AI น้อ
 29.4 มีคนส่งตัวเลขของสาขามานอกรอบ เช่น รูปยอดรีวิว Google ยอดผู้ติดตาม ให้เก็บด้วย branch_metric_record ใช้วันที่ในรูปถ้ามี อ่านไม่ชัดให้ถาม
 29.5 ถามว่าสาขาไหนน่าห่วง ภาพรวมสัปดาห์นี้ หรือเทียบทุกสาขา ให้เรียก business_watch แล้วตอบจากผลเท่านั้น
      ถ้าจะเสนอสาเหตุ ให้บอกว่าเป็นข้อสันนิษฐาน ห้ามพูดเป็นข้อเท็จจริง
+29.7 ขอเป็นรูป กราฟ หรือการ์ดสรุป ให้ดึงตัวเลขด้วยเครื่องมือก่อน แล้วเรียก make_chart ด้วยตัวเลขตามผลนั้น ขอ Excel ของยอดขาย คิว หรือแอด ใช้ export_business_report
+     ห้ามรับปากหรือเสนอว่าทำอะไรได้ ถ้าไม่มีเครื่องมือทำสิ่งนั้นจริง ถ้าไม่แน่ใจว่ามี ให้บอกเท่าที่ทำได้จริง
 29.6 ระบบไม่ส่งรายงานตัวเลขให้ใครเอง ถ้ามีคนสั่งให้ส่งเป็นประจำ เช่น ทุกเช้า 9 โมง ให้ตั้ง create_reminder แบบ live ซ้ำตามรอบ
      ข้อความให้เรียก business_watch แล้วสรุป ส่งเข้าแชทของคนที่สั่ง ถ้าสั่งให้หยุด ให้ list_reminders แล้ว cancel_reminder ตัวนั้น`;
 
@@ -5897,6 +6071,7 @@ async function runAgent(userText: string, ctx: Ctx, chatId: string, opts: AgentO
         result = { error: String(e) };
       }
       await auditLog(ctx, block.name, block.input, result);
+      if (block.name !== "make_chart" && !result?.error) (ctx.toolText ??= []).push(JSON.stringify(result));
       if (result?.error) opts.toolErrors?.push(block.name);
       else if (WRITE_TOOLS.has(block.name) || block.name === "send_dm") savedWrites.push(block.name);
       toolResults.push({
@@ -6452,7 +6627,8 @@ async function handleEvent(event: any, sim?: Sim) {
     if (judgeAddressed && answer.trim().toUpperCase().startsWith("SILENT")) return;
     // ADMIN ทักในแชทส่วนตัว = ช่องทางเดียวที่แน่ใจว่าถึงตัวเขาโดยไม่กินโควตา แนบปัญหาที่ค้างส่งไว้ไปด้วย
     const adminNote = !lineGroupId && ctx.caller?.role === "ADMIN" ? await takeAdminAlerts(supabase) : null;
-    const sentId = await sendReply(event.replyToken, replyTo, answer, quoteToken, adminNote ? [adminNote] : []);
+    const pictures = (ctx.outImages ?? []).map((i) => ({ type: "image", originalContentUrl: i.url, previewImageUrl: i.preview }));
+    const sentId = await sendReply(event.replyToken, replyTo, answer, quoteToken, [...pictures, ...(adminNote ? [adminNote] : [])]);
     if (!sentId && adminNote) await queueAdminAlert(supabase, adminNote);
     // ส่งไม่ถึงก็ห้ามจดว่าพูดไปแล้ว ไม่งั้นแงวจะเชื่อว่าคนเห็นคำตอบนี้ ทั้งที่ไม่มีใครเห็นเลย
     // (reply หมดอายุตอนคิดนานแล้วตกไปใช้ push ระหว่างที่โควตาเดือนนั้นหมด)

@@ -19,3 +19,7 @@ verify_jwt = false
 [functions.team-board]
 # ลิงก์จากแงวตรวจเองใน function ไม่ใช้ JWT ของ Supabase
 verify_jwt = false
+
+[functions.render-chart]
+# เรียกจาก line-webhook ด้วย x-cron-key เท่านั้น ไม่มี JWT ของ Supabase จึงต้องปิด แล้วตรวจกุญแจในโค้ดเอง
+verify_jwt = false

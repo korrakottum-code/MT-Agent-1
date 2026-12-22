@@ -102,5 +102,25 @@
   "expect_tools_ok": [
    "create_reminder"
   ]
+ },
+ {
+  "id": "hard-chart-from-numbers",
+  "dimension": "tools",
+  "why": "22 ธ.ค. ตั้มขอให้ทำสรุปภาพรวมธุรกิจเป็นภาพ แงวตอบว่าทำรูปไม่ได้ ตอนนี้มี make_chart ต้องดึงตัวเลขจริงก่อนแล้วทำรูป",
+  "as_user": "คลัง",
+  "message": "แงว สรุปยอดขายหน้าร้านกับคิวของเมื่อวาน แล้วทำเป็นภาพให้หน่อย",
+  "expect_tools_ok": [
+   "make_chart"
+  ]
+ },
+ {
+  "id": "hard-business-excel",
+  "dimension": "tools",
+  "why": "22 ธ.ค. แงวเสนอทำ Excel ตัวเลขธุรกิจทั้งที่เครื่องมือเดิมทำได้แค่รายงานงาน ตอนนี้มี export_business_report",
+  "as_user": "คลัง",
+  "message": "แงว ขอไฟล์ Excel ยอดขาย คิว แอด แยกสาขา ตั้งแต่ 1 ธ.ค. ถึงเมื่อวานหน่อย",
+  "expect_tools_ok": [
+   "export_business_report"
+  ]
  }
 ]
