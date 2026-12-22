@@ -7,6 +7,8 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { initWasm, Resvg } from "npm:@resvg/resvg-wasm@2.6.2";
 import { chartSvg, type ChartSpec, validateSpec } from "../_shared/chart_svg.ts";
+import { dashboardSvg, type DashboardSpec, stripMissing, validateDashboard } from "../_shared/dashboard_svg.ts";
+import opentype from "npm:opentype.js@1.3.4";
 
 const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const BUCKET = "task-attachments";
@@ -14,6 +16,17 @@ const ASSETS = "assets/chart";
 const LINK_TTL = 7 * 24 * 3600;
 
 let ready: Promise<Uint8Array[]> | null = null;
+// แดชบอร์ดต้องวัดความกว้างตัวอักษรเพื่อตัดบรรทัด อ่านฟอนต์ด้วย opentype เฉพาะตอนทำแดชบอร์ด (ราว 0.2 วินาที)
+let metrics: { measure: (t: string, s: number, b: boolean) => number; has: (c: string) => boolean } | null = null;
+function fontMetrics(fonts: Uint8Array[]) {
+  if (metrics) return metrics;
+  const [r, b] = fonts.map((f) => opentype.parse(f.slice().buffer));
+  metrics = {
+    measure: (t, s, bold) => (bold ? b : r).getAdvanceWidth(String(t).replace(/\u0E33/g, "\u0E4D\u0E32"), s),
+    has: (c) => r.charToGlyphIndex(c) > 0 && b.charToGlyphIndex(c) > 0,
+  };
+  return metrics;
+}
 
 async function download(path: string): Promise<Uint8Array> {
   const { data, error } = await supabase.storage.from(BUCKET).download(path);
@@ -41,13 +54,22 @@ Deno.serve(async (req) => {
   const key = Deno.env.get("CRON_SECRET") ?? "";
   if (!key || req.headers.get("x-cron-key") !== key) return new Response("forbidden", { status: 403 });
   try {
-    const { spec, test } = await req.json();
-    const bad = validateSpec(spec);
+    const { spec, dashboard, test } = await req.json();
+    const bad = dashboard ? validateDashboard(dashboard) : validateSpec(spec);
     if (bad) return Response.json({ error: bad }, { status: 400 });
     const fonts = await prepare();
-    const png = new Resvg(chartSvg(spec as ChartSpec), {
+    let svg: string, width: number;
+    if (dashboard) {
+      const fm = fontMetrics(fonts);
+      svg = dashboardSvg(stripMissing(dashboard as DashboardSpec, fm.has), fm.measure).svg;
+      width = 1440;
+    } else {
+      svg = chartSvg(spec as ChartSpec);
+      width = 1080;
+    }
+    const png = new Resvg(svg, {
       font: { fontBuffers: fonts, defaultFontFamily: "Sarabun", loadSystemFonts: false },
-      fitTo: { mode: "width", value: 1080 },
+      fitTo: { mode: "width", value: width },
     }).render().asPng();
 
     const path = `charts/${test ? "_test/" : ""}${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.png`;

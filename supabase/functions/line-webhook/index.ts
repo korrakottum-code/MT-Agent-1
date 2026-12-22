@@ -36,6 +36,7 @@ import { adsBranchResult, type BranchMetricsResponse, formatAdsBranchThai, SORTS
 import { formatTTThai, ttResult, type TTStats } from "../_shared/clinic_tt.ts";
 import { businessWatch, fetchWatchInput, formatWatchThai, type MetricRow } from "../_shared/business_watch.ts";
 import { type ChartSpec, numbersIn, unknownNumbers, validateSpec } from "../_shared/chart_svg.ts";
+import { validateDashboard } from "../_shared/dashboard_svg.ts";
 
 const CHANNEL_SECRET = Deno.env.get("LINE_CHANNEL_SECRET") ?? "";
 const CHANNEL_ACCESS_TOKEN = Deno.env.get("LINE_CHANNEL_ACCESS_TOKEN") ?? "";
@@ -1382,7 +1383,7 @@ const TOOLS = [
     name: "make_chart",
     description:
       "ทำกราฟหรือการ์ดสรุปตัวเลขเป็นรูปภาพ ส่งต่อท้ายคำตอบในแชทนี้ ใช้เมื่อมีคนขอ 'ทำเป็นภาพ' 'ทำกราฟ' 'ขอเป็นรูป' " +
-      "ต้องเรียกเครื่องมือดึงตัวเลขในรอบนี้ก่อน แล้วใส่ตัวเลขตามผลนั้น ตัวเลขที่ไม่มีในผลของเครื่องมือจะถูกปฏิเสธ " +
+      "ตัวเลขต้องมาจากผลของเครื่องมือในรอบนี้ ข้อความหรือไฟล์ที่คนส่งมา หรือแชทล่าสุด ตัวเลขที่ไม่มีที่มาจะถูกปฏิเสธ " +
       "ห้ามคำนวณตัวเลขใหม่ใส่เอง (ผลรวม ส่วนต่าง) ถ้าอยากโชว์ % เปลี่ยนแปลง ให้ใส่เป็นข้อความใน note แทน " +
       "card = การ์ดตัวเลขสำคัญหลายตัวในรูปเดียว (สรุปภาพรวม) · bar = แท่งเทียบหลายรายการ เช่น สาขา · line = เส้นตามเวลา เช่น รายวัน " +
       "ทำได้สูงสุด 4 รูปต่อคำตอบ คำตอบที่เป็นข้อความให้สั้น ไม่ต้องพิมพ์ตัวเลขทั้งหมดซ้ำ",
@@ -1415,6 +1416,35 @@ const TOOLS = [
         source: { type: "string", description: "ที่มาของตัวเลข แสดงมุมล่าง เช่น ไฟล์ยอดขาย CEO Dashboard" },
       },
       required: ["type", "title"],
+    },
+  },
+  {
+    name: "make_dashboard",
+    description:
+      "ทำรูปอินโฟกราฟิกแบบแดชบอร์ดเต็มหน้า รูปยาวรูปเดียว สำหรับรายงานที่มีหลายส่วน: หัวรายงาน การ์ดตัวเลข แผงสองคอลัมน์ " +
+      "โดนัทงบ แถบสัดส่วน ตาราง กล่องเตือน รายการสิ่งที่ต้องทำ ใช้เมื่อขอ 'ทำเป็นอินโฟกราฟิก' 'ทำสรุปเป็นภาพแบบแดชบอร์ด' " +
+      "หรือข้อมูลเยอะเกินการ์ดเดียว (ถ้าต้องการแค่การ์ดหรือกราฟเดี่ยว ใช้ make_chart) " +
+      "ตัวเลขต้องมาจากผลของเครื่องมือ ข้อความหรือไฟล์ที่คนส่งมา หรือแชทล่าสุด ตัวเลขตั้งแต่ 100 ขึ้นไปที่ไม่มีที่มาจะถูกปฏิเสธ " +
+      "ข้อความใส่ **ตัวหนา** ได้ ห้ามใส่อีโมจิ " +
+      "header: eyebrow (บรรทัดเล็กบนสุด) title subtitle badge (ป้ายเขียวมุมขวา) badge_lines (บรรทัดใต้ป้าย) · " +
+      "sections เรียงจากบนลงล่าง แต่ละส่วนเป็นหนึ่งใน: " +
+      "{kind:'kpis', items:[{label,value,suffix,sub,tag,tone}]} การ์ดตัวเลขแถวละ 4 · " +
+      "{kind:'panel', panel:{title,note,badge,tone,blocks:[...]}} แผงเต็มความกว้าง · " +
+      "{kind:'columns', panels:[panel,panel]} แผง 2-3 อันวางข้างกัน · " +
+      "block ในแผง: {kind:'donut',percent,center_label,items:[{label,value}],total:{label,value}} · " +
+      "{kind:'bars',items:[{label,pct(0-100),value}]} · {kind:'list',items:[{label,value,highlight}]} · " +
+      "{kind:'tiles',title,items:[{title,value,sub}]} · {kind:'alerts',items:[{title,body,tone}]} · " +
+      "{kind:'table',columns:[...],rows:[[...]],highlight_rows:[index],pill_column:index} · " +
+      "{kind:'steps',items:[...]} · {kind:'callout',text,tone} · {kind:'text',text} · " +
+      "tone: good เขียว, warn ส้ม, bad แดง, info ฟ้า, neutral เทา · footer:{left,right} ใส่ที่มาของข้อมูลและวันที่",
+    input_schema: {
+      type: "object",
+      properties: {
+        header: { type: "object" },
+        sections: { type: "array", items: { type: "object" } },
+        footer: { type: "object" },
+      },
+      required: ["header", "sections"],
     },
   },
   {
@@ -2311,6 +2341,10 @@ type Ctx = {
   toolText?: string[];
   // รูปกราฟที่ทำในรอบนี้ ส่งต่อท้ายคำตอบด้วย reply ไม่กินโควตา
   outImages?: { url: string; preview: string }[];
+  // ข้อความที่คนส่งมาในรอบนี้ (คำถามและไฟล์ข้อความ) ตัวเลขในนี้ใช้ทำรูปได้เหมือนผลของเครื่องมือ
+  sourceText?: string[];
+  // รอบนี้มีรูปหรือ PDF แนบมา ตัวเลขอาจอ่านมาจากรูป ซึ่งตรวจกับข้อความไม่ได้
+  visualSource?: boolean;
 };
 
 const canViewOthers = (role: string) => ["MANAGER", "ADMIN", "EXECUTIVE"].includes(role);
@@ -2679,6 +2713,29 @@ const TT_STATS_URL = "https://aupfhfwixmbzitovqbkg.supabase.co/functions/v1/tt-c
 
 // ถูกถามในกลุ่ม: ส่งข้อความที่คิดเสร็จแล้วเข้าแชทส่วนตัวของคนถาม แล้วคืนให้โมเดลแค่ว่าส่งแล้ว
 // โมเดลไม่เห็นตัวเลขเลย จึงพิมพ์ลงกลุ่มไม่ได้แม้จะพลาด (แบบเดียวกับลิงก์ปฏิทิน)
+// ตัวเลขที่ใช้ทำรูปได้: ผลของเครื่องมือในรอบนี้ ข้อความที่คนส่งมา และแชท 40 ข้อความล่าสุด
+// กันโมเดลแต่งตัวเลขขึ้นเองแล้วออกมาเป็นรูปที่ดูน่าเชื่อ
+async function knownNumbers(ctx: Ctx): Promise<number[]> {
+  const chatId = ctx.lineGroupId ?? ctx.caller?.line_user_id;
+  const { data } = chatId
+    ? await supabase.from("messages").select("message_text").eq("line_group_id", chatId)
+      .order("created_at", { ascending: false }).limit(40)
+    : { data: [] };
+  return numbersIn([...(ctx.toolText ?? []), ...(ctx.sourceText ?? []), ...(data ?? []).map((r: any) => r.message_text ?? "")].join(" "));
+}
+
+async function renderImage(body: any): Promise<{ url?: string; preview?: string; error?: string }> {
+  const res = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/render-chart`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-cron-key": Deno.env.get("CRON_SECRET") ?? "" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(60_000),
+  }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: String(e) }) } as any));
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok || !out.url) return { error: String(out.error ?? res.status) };
+  return { url: out.url, preview: out.preview ?? out.url };
+}
+
 async function sendNumbersPrivately(ctx: Ctx, text: string): Promise<any> {
   if (ctx.readOnly) return { error: "ข้อความเตือนอัตโนมัติในกลุ่มส่งตัวเลขคลินิกไม่ได้ ตั้งเตือนในแชทส่วนตัวแทน" };
   if (String(ctx.caller.line_user_id).startsWith("pending:")) {
@@ -3341,26 +3398,48 @@ async function executeTool(name: string, input: any, ctx: Ctx): Promise<any> {
       const bad = validateSpec(spec);
       if (bad) return { error: bad };
       if ((ctx.outImages ?? []).length >= 4) return { error: "ทำรูปได้ไม่เกิน 4 รูปต่อคำตอบ" };
-      const known = numbersIn((ctx.toolText ?? []).join(" "));
-      const unknown = unknownNumbers(spec, known);
+      const unknown = ctx.visualSource ? [] : unknownNumbers(spec, await knownNumbers(ctx));
       if (unknown.length) {
         return {
           error: `ตัวเลข ${unknown.slice(0, 6).join(", ")} ไม่มีในผลของเครื่องมือที่เรียกในรอบนี้ ` +
-            "เรียกเครื่องมือดึงตัวเลขก่อน แล้วใส่ตามผลนั้นเท่านั้น ห้ามคำนวณหรือเดาตัวเลขเอง",
+            "เรียกเครื่องมือดึงตัวเลขก่อน หรือใช้ตัวเลขตามที่คนส่งมา ห้ามคำนวณหรือเดาตัวเลขเอง",
         };
       }
-      const res = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/render-chart`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-cron-key": Deno.env.get("CRON_SECRET") ?? "" },
-        body: JSON.stringify({ spec, test: Boolean(ctx.dryRun) }),
-        signal: AbortSignal.timeout(60_000),
-      }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: String(e) }) } as any));
-      const out = await res.json().catch(() => ({}));
-      if (!res.ok || !out.url) return { error: `ทำรูปไม่สำเร็จ: ${out.error ?? res.status} บอกตรง ๆ ว่าทำรูปไม่ได้ ห้ามบอกว่าส่งแล้ว` };
-      (ctx.outImages ??= []).push({ url: out.url, preview: out.preview ?? out.url });
+      const out = await renderImage({ spec, test: Boolean(ctx.dryRun) });
+      if (out.error) return { error: `ทำรูปไม่สำเร็จ: ${out.error} บอกตรง ๆ ว่าทำรูปไม่ได้ ห้ามบอกว่าส่งแล้ว` };
+      (ctx.outImages ??= []).push({ url: out.url!, preview: out.preview! });
       return {
         image_ready: true, images_this_reply: ctx.outImages.length,
         note: "รูปจะส่งต่อท้ายคำตอบนี้อัตโนมัติ ตอบสั้น ๆ ว่าทำรูปให้แล้ว ไม่ต้องใส่ลิงก์ ไม่ต้องพิมพ์ตัวเลขทั้งหมดซ้ำ",
+      };
+    }
+
+    case "make_dashboard": {
+      if (ctx.readOnly) return { error: "ตัวเตือนอัตโนมัติส่งรูปไม่ได้ ส่งรูปได้เฉพาะตอนตอบแชท" };
+      const spec = { header: input.header, sections: input.sections, footer: input.footer };
+      const bad = validateDashboard(spec);
+      if (bad) return { error: bad };
+      if ((ctx.outImages ?? []).length >= 4) return { error: "ทำรูปได้ไม่เกิน 4 รูปต่อคำตอบ" };
+      if (!ctx.visualSource) {
+        // ปีอย่าง 2569 หรือ 2026 กับตัวเลขเล็ก ๆ (วันที่ เวลา ลำดับ เปอร์เซ็นต์) ผ่านได้เลย ที่ต้องมีที่มาคือยอดเงินและจำนวนใหญ่
+        const known = await knownNumbers(ctx);
+        const close = (v: number) => known.some((k) => k === v || Math.abs(k - v) <= Math.max(Math.abs(k) * 0.005, 0.51) ||
+          [100, 1000].some((r) => Math.round(k / r) * r === v));
+        const unknown = [...new Set(numbersIn(JSON.stringify(spec)).map(Math.abs))]
+          .filter((v) => v >= 100 && !(v >= 1900 && v <= 2100) && !(v >= 2400 && v <= 2700) && !close(v));
+        if (unknown.length) {
+          return {
+            error: `ตัวเลข ${unknown.slice(0, 8).join(", ")} ไม่มีในผลของเครื่องมือ ข้อความที่คนส่งมา หรือแชทล่าสุด ` +
+              "ดึงตัวเลขด้วยเครื่องมือก่อน หรือใช้ตามที่คนส่งมาเท่านั้น ห้ามคำนวณหรือเดาตัวเลขเอง ถ้าตัวเลขนั้นไม่จำเป็นให้ตัดออก",
+          };
+        }
+      }
+      const out = await renderImage({ dashboard: spec, test: Boolean(ctx.dryRun) });
+      if (out.error) return { error: `ทำรูปไม่สำเร็จ: ${out.error} บอกตรง ๆ ว่าทำรูปไม่ได้ ห้ามบอกว่าส่งแล้ว` };
+      (ctx.outImages ??= []).push({ url: out.url!, preview: out.preview! });
+      return {
+        image_ready: true, images_this_reply: ctx.outImages.length,
+        note: "รูปจะส่งต่อท้ายคำตอบนี้อัตโนมัติ ตอบสั้น ๆ ว่าทำรูปให้แล้ว ไม่ต้องใส่ลิงก์ ไม่ต้องพิมพ์เนื้อหาซ้ำ",
       };
     }
 
@@ -5629,7 +5708,7 @@ const SYSTEM_RULES = `คุณคือ "แงว" (MT Agent) — AI น้อ
 29.4 มีคนส่งตัวเลขของสาขามานอกรอบ เช่น รูปยอดรีวิว Google ยอดผู้ติดตาม ให้เก็บด้วย branch_metric_record ใช้วันที่ในรูปถ้ามี อ่านไม่ชัดให้ถาม
 29.5 ถามว่าสาขาไหนน่าห่วง ภาพรวมสัปดาห์นี้ หรือเทียบทุกสาขา ให้เรียก business_watch แล้วตอบจากผลเท่านั้น
      ถ้าจะเสนอสาเหตุ ให้บอกว่าเป็นข้อสันนิษฐาน ห้ามพูดเป็นข้อเท็จจริง
-29.7 ขอเป็นรูป กราฟ หรือการ์ดสรุป ให้ดึงตัวเลขด้วยเครื่องมือก่อน แล้วเรียก make_chart ด้วยตัวเลขตามผลนั้น ขอ Excel ของยอดขาย คิว หรือแอด ใช้ export_business_report
+29.7 ขอเป็นรูป กราฟ หรือการ์ดสรุป ให้ดึงตัวเลขด้วยเครื่องมือก่อน แล้วเรียก make_chart ด้วยตัวเลขตามผลนั้น ขอเป็นอินโฟกราฟิกหรือแดชบอร์ดเต็มหน้า ใช้ make_dashboard ขอ Excel ของยอดขาย คิว หรือแอด ใช้ export_business_report
      ห้ามรับปากหรือเสนอว่าทำอะไรได้ ถ้าไม่มีเครื่องมือทำสิ่งนั้นจริง ถ้าไม่แน่ใจว่ามี ให้บอกเท่าที่ทำได้จริง
 29.6 ระบบไม่ส่งรายงานตัวเลขให้ใครเอง ถ้ามีคนสั่งให้ส่งเป็นประจำ เช่น ทุกเช้า 9 โมง ให้ตั้ง create_reminder แบบ live ซ้ำตามรอบ
      ข้อความให้เรียก business_watch แล้วสรุป ส่งเข้าแชทของคนที่สั่ง ถ้าสั่งให้หยุด ให้ list_reminders แล้ว cancel_reminder ตัวนั้น`;
@@ -5866,6 +5945,8 @@ async function runAgent(userText: string, ctx: Ctx, chatId: string, opts: AgentO
         `ถ้าเป็นการคุยกันเองระหว่างคนอื่นที่แค่เอ่ยชื่อคุณผ่าน ๆ โดยไม่ได้พูดกับคุณ ให้เงียบ — ${common}`
     ) + `\n\n` + textContent;
   }
+  ctx.sourceText = [userText, ...(opts.file?.kind === "text" ? [opts.file.text] : [])];
+  ctx.visualSource = Boolean((opts.images ?? []).length) || opts.file?.kind === "pdf";
   if (opts.file?.kind === "text") {
     textContent = `เนื้อหาไฟล์ "${opts.file.name}" ที่ผู้ใช้ส่งมา:\n${opts.file.text}\n\n---\n\n${textContent}`;
   } else if (opts.file?.kind === "unsupported") {

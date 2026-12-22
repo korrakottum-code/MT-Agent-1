@@ -29,7 +29,8 @@ const BG = "#ffffff";
 const COLORS = ["#3d5afe", "#ff8a3d", "#16a34a", "#c026d3"];
 
 export function esc(s: string): string {
-  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  // สระอำทับตัวถัดไปตอน resvg วาด แยกเป็นนิคหิต + สระอา หน้าตาเหมือนเดิม
+  return String(s ?? "").replace(/\u0E33/g, "\u0E4D\u0E32").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 export function fmt(v: number, unit = ""): string {
